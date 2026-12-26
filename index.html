@@ -37,7 +37,10 @@ document.querySelectorAll('.touchbtn').forEach(b=>{const k=b.dataset.key;const o
 
 function mat(c,rough=.7,metal=.1){return new THREE.MeshStandardMaterial({color:c,roughness:rough,metalness:metal})}
 const world=new THREE.Group();scene.add(world);
-const ground=new THREE.Mesh(new THREE.PlaneGeometry(100,380),mat(0x596159,.92,.05));ground.rotation.x=-Math.PI/2;ground.position.z=-145;ground.receiveShadow=true;world.add(ground);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(100,380),new THREE.MeshBasicMaterial({color:0x596159,side:THREE.DoubleSide}));ground.rotation.x=-Math.PI/2;ground.position.z=-145;world.add(ground);
+// Emergency horizon/background markers ensure the course remains visible in software WebGL
+for(let z=-300;z<=40;z+=20){const stripe=new THREE.Mesh(new THREE.PlaneGeometry(80,.18),new THREE.MeshBasicMaterial({color:z%40===0?0xf7b21a:0x9ca9a4,side:THREE.DoubleSide}));stripe.rotation.x=-Math.PI/2;stripe.position.set(0,.03,z);world.add(stripe)}
+for(let x=-40;x<=40;x+=10){const stripe=new THREE.Mesh(new THREE.PlaneGeometry(.18,340),new THREE.MeshBasicMaterial({color:0x9ca9a4,side:THREE.DoubleSide}));stripe.rotation.x=-Math.PI/2;stripe.position.set(x,.035,-130);world.add(stripe)}
 // Start-zone road highlight so the camera always has visible course geometry
 const startPad=new THREE.Mesh(new THREE.PlaneGeometry(72,70),mat(0x555d58,.95,.02));startPad.rotation.x=-Math.PI/2;startPad.position.set(0,.02,18);startPad.receiveShadow=true;world.add(startPad);
 // Asphalt rim and course grid
