@@ -90,9 +90,9 @@ import {mergeVertices,mergeGeometries} from 'three/addons/utils/BufferGeometryUt
 
 const canvas=document.getElementById('game');
 const coarse=matchMedia('(pointer:coarse)').matches;
-let pixelRatio=Math.min(devicePixelRatio||1,coarse?1.25:1.6);
-const renderer=new THREE.WebGLRenderer({canvas,antialias:!coarse,powerPreference:'high-performance'});
-renderer.setPixelRatio(pixelRatio);renderer.shadowMap.enabled=true;renderer.shadowMap.type=coarse?THREE.PCFShadowMap:THREE.PCFSoftShadowMap;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
+let pixelRatio=Math.min(devicePixelRatio||1,2);
+const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(pixelRatio);renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;
 const scene=new THREE.Scene();scene.fog=new THREE.FogExp2(0xc7d2d8,.002);
 const camera=new THREE.PerspectiveCamera(50,1,.1,900);let frameScale=1;
 // Clean overcast-daylight / cool-dusk sky; restrained glow and low horizon haze.
@@ -114,7 +114,7 @@ function makeEnv(isDusk){
 }
 const envMaps={sunset:makeEnv(true),day:makeEnv(false)};
 const hemi=new THREE.HemisphereLight(0xdce9f2,0x555b5c,1.65);scene.add(hemi);
-const sun=new THREE.DirectionalLight(0xfff3e0,3.3);sun.position.set(-38,48,-30);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);sun.shadow.camera.left=-36;sun.shadow.camera.right=36;sun.shadow.camera.top=36;sun.shadow.camera.bottom=-36;sun.shadow.camera.near=1;sun.shadow.camera.far=160;sun.shadow.bias=-.0004;sun.shadow.normalBias=.04;scene.add(sun);scene.add(sun.target);
+const sun=new THREE.DirectionalLight(0xfff3e0,3.3);sun.position.set(-38,48,-30);sun.castShadow=true;sun.shadow.mapSize.set(coarse?1024:2048,coarse?1024:2048);sun.shadow.camera.left=-32;sun.shadow.camera.right=32;sun.shadow.camera.top=32;sun.shadow.camera.bottom=-32;sun.shadow.camera.near=1;sun.shadow.camera.far=160;sun.shadow.bias=-.00035;sun.shadow.normalBias=.025;scene.add(sun);scene.add(sun.target);
 const fillLight=new THREE.DirectionalLight(0xb9d3ea,.75);fillLight.position.set(32,26,45);scene.add(fillLight);
 const timePresets={
  sunset:{top:0x3c5066,horizon:0xc3a698,bottom:0x586168,sun:0xffe2c4,sunDir:[-.44,.2,-.84],glow:.45,fog:0x8796a1,density:.0026,hemiSky:0xb9c9d8,hemiGround:0x3b4045,hemiInt:1.45,sunColor:0xffd6b0,sunInt:2.7,fillColor:0x90a9c2,fillInt:.85,exposure:1.0},
@@ -140,17 +140,17 @@ lookCanvas.addEventListener('pointerup',endLook);lookCanvas.addEventListener('po
 setTimeout(hideLookHint,9000);
 
 function mat(c,rough=.7,metal=.1){return new THREE.MeshStandardMaterial({color:c,roughness:rough,metalness:metal})}
-const maxAniso=Math.min(8,renderer.capabilities.getMaxAnisotropy());
+const maxAniso=Math.min(16,renderer.capabilities.getMaxAnisotropy());
 function ctex(w,h,draw){const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');draw(x,w,h);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=maxAniso;return t}
 function rng(seed){let s=seed;return()=>((s=s*16807%2147483647)/2147483647)}
-function speckleTexture(base,spread,count,seed){const r=rng(seed);return ctex(256,256,(x,w,h)=>{x.fillStyle=base;x.fillRect(0,0,w,h);for(let i=0;i<count;i++){const g=Math.round(55+r()*spread);x.fillStyle=`rgba(${g},${g+2},${g+3},${.12+r()*.28})`;const sz=r()<.92?1:2;x.fillRect(r()*w,r()*h,sz,sz)}for(let i=0;i<10;i++){x.strokeStyle=`rgba(22,25,27,${.06+r()*.08})`;x.lineWidth=1;x.beginPath();let px=r()*w,py=r()*h;x.moveTo(px,py);for(let j=0;j<5;j++){px+=(r()-.5)*32;py+=(r()-.5)*32;x.lineTo(px,py)}x.stroke()}})}
-const asphaltTex=speckleTexture('#393e42',56,8500,11);asphaltTex.wrapS=asphaltTex.wrapT=THREE.RepeatWrapping;asphaltTex.repeat.set(5,24);
-const gravelTex=speckleTexture('#747b7a',42,5000,23);gravelTex.wrapS=gravelTex.wrapT=THREE.RepeatWrapping;gravelTex.repeat.set(4,36);
-const curbTex=ctex(64,16,(x,w,h)=>{x.fillStyle='#e3e2db';x.fillRect(0,0,w/2,h);x.fillStyle='#4c565b';x.fillRect(w/2,0,w/2,h)});curbTex.wrapS=curbTex.wrapT=THREE.RepeatWrapping;curbTex.repeat.set(1,158);
-const bumpTex=ctex(512,64,(x,w,h)=>{x.fillStyle='#e2b23d';x.fillRect(0,0,w,h);x.fillStyle='#21262a';for(let i=1;i<16;i+=2)x.fillRect(i*w/16,0,w/16,h);x.fillStyle='rgba(255,255,255,.18)';x.fillRect(0,0,w,5);x.fillStyle='rgba(0,0,0,.25)';x.fillRect(0,h-6,w,6)});
-function barrierPanelTexture(label){return ctex(512,128,(x,w,h)=>{x.fillStyle='#242a2e';x.fillRect(0,0,w,h);for(const y of [0,h-22]){x.save();x.beginPath();x.rect(0,y,w,22);x.clip();x.fillStyle='#e2b23d';x.fillRect(0,y,w,22);x.fillStyle='#202428';for(let i=-24;i<w+24;i+=36){x.beginPath();x.moveTo(i,y+22);x.lineTo(i+14,y);x.lineTo(i+32,y);x.lineTo(i+18,y+22);x.closePath();x.fill()}x.restore()}x.fillStyle='#eef1ef';x.font='700 40px Arial';x.textAlign='center';x.textBaseline='middle';x.fillText(label,w/2,h/2+1);x.fillStyle='#e2b23d';x.fillRect(14,h/2-13,4,26);x.fillRect(w-18,h/2-13,4,26)})}
+function speckleTexture(base,spread,count,seed){const r=rng(seed);return ctex(512,512,(x,w,h)=>{x.fillStyle=base;x.fillRect(0,0,w,h);for(let i=0;i<count;i++){const g=Math.round(55+r()*spread);x.fillStyle=`rgba(${g},${g+2},${g+3},${.10+r()*.26})`;const sz=r()<.86?1:2;x.fillRect(r()*w,r()*h,sz,sz)}for(let i=0;i<18;i++){x.strokeStyle=`rgba(22,25,27,${.05+r()*.07})`;x.lineWidth=1;x.beginPath();let px=r()*w,py=r()*h;x.moveTo(px,py);for(let j=0;j<5;j++){px+=(r()-.5)*56;py+=(r()-.5)*56;x.lineTo(px,py)}x.stroke()}})}
+const asphaltTex=speckleTexture('#393e42',56,34000,11);asphaltTex.wrapS=asphaltTex.wrapT=THREE.RepeatWrapping;asphaltTex.repeat.set(5,24);
+const gravelTex=speckleTexture('#747b7a',42,22000,23);gravelTex.wrapS=gravelTex.wrapT=THREE.RepeatWrapping;gravelTex.repeat.set(4,36);
+const curbTex=ctex(256,32,(x,w,h)=>{x.fillStyle='#e3e2db';x.fillRect(0,0,w/2,h);x.fillStyle='#4c565b';x.fillRect(w/2,0,w/2,h);x.fillStyle='rgba(255,255,255,.16)';x.fillRect(0,0,w,3)});curbTex.wrapS=curbTex.wrapT=THREE.RepeatWrapping;curbTex.repeat.set(1,158);
+const bumpTex=ctex(1024,128,(x,W,H)=>{x.scale(2,2);const w=W/2,h=H/2;x.fillStyle='#e2b23d';x.fillRect(0,0,w,h);x.fillStyle='#21262a';for(let i=1;i<16;i+=2)x.fillRect(i*w/16,0,w/16,h);x.fillStyle='rgba(255,255,255,.18)';x.fillRect(0,0,w,5);x.fillStyle='rgba(0,0,0,.25)';x.fillRect(0,h-6,w,6)});
+function barrierPanelTexture(label){return ctex(1024,256,(x,W,H)=>{x.scale(2,2);const w=W/2,h=H/2;x.fillStyle='#242a2e';x.fillRect(0,0,w,h);for(const y of [0,h-22]){x.save();x.beginPath();x.rect(0,y,w,22);x.clip();x.fillStyle='#e2b23d';x.fillRect(0,y,w,22);x.fillStyle='#202428';for(let i=-24;i<w+24;i+=36){x.beginPath();x.moveTo(i,y+22);x.lineTo(i+14,y);x.lineTo(i+32,y);x.lineTo(i+18,y+22);x.closePath();x.fill()}x.restore()}x.fillStyle='#eef1ef';x.font='700 40px Arial';x.textAlign='center';x.textBaseline='middle';x.fillText(label,w/2,h/2+1);x.fillStyle='#e2b23d';x.fillRect(14,h/2-13,4,26);x.fillRect(w-18,h/2-13,4,26)})}
 function signTexture(title,subtitle,accent='#e2b23d'){return ctex(1024,192,(x,w,h)=>{x.fillStyle='#151a1d';x.fillRect(0,0,w,h);x.fillStyle='rgba(255,255,255,.035)';for(let i=0;i<w;i+=64)x.fillRect(i,0,1,h);x.fillStyle=accent;x.fillRect(0,0,14,h);x.fillStyle='rgba(255,255,255,.14)';x.fillRect(54,24,w-108,1);x.fillRect(54,h-34,w-108,1);x.textAlign='left';x.fillStyle='#f1f3f1';x.font='800 70px Arial';x.fillText(title,66,106);x.fillStyle='#b8c1c5';x.font='700 22px Arial';try{x.letterSpacing='5px'}catch(e){};x.fillText(subtitle,70,150);x.fillStyle=accent;x.fillRect(w-196,42,118,7)})}
-function decalTexture(text,color){return ctex(512,128,(x,w,h)=>{x.clearRect(0,0,w,h);x.fillStyle=color;x.font='800 82px Arial';x.textAlign='center';x.textBaseline='middle';x.fillText(text,w/2,h/2+4)})}
+function decalTexture(text,color){return ctex(1024,256,(x,W,H)=>{x.scale(2,2);const w=W/2,h=H/2;x.clearRect(0,0,w,h);x.fillStyle=color;x.font='800 82px Arial';x.textAlign='center';x.textBaseline='middle';x.fillText(text,w/2,h/2+4)})}
 const world=new THREE.Group();scene.add(world);
 // Terrain, road and run-off
 const terrain=new THREE.Mesh(new THREE.PlaneGeometry(1500,1500),mat(0x5f6966,.97,.02));terrain.rotation.x=-Math.PI/2;terrain.position.set(130,-.07,-150);terrain.receiveShadow=true;world.add(terrain);
@@ -227,7 +227,7 @@ tracksideBoard(1,-34,'RAMP 40m','#e2b23d');tracksideBoard(1,-90,'IMPACT BAY','#d
 const solids=[];
 (function buildCity(){
  const cr=rng(4217);
- const facadeTex=ctex(128,256,(x,w,h)=>{x.fillStyle='#b7bdc0';x.fillRect(0,0,w,h);x.fillStyle='rgba(255,255,255,.14)';x.fillRect(0,0,2,h);for(let r=0;r<14;r++)for(let c=0;c<6;c++){const lit=cr()<.07;x.fillStyle='#5c676d';x.fillRect(6+c*20,7+r*17,15,11);x.fillStyle=lit?'#d6c5a2':(cr()<.5?'#30414d':'#26343e');x.fillRect(7+c*20,8+r*17,13,9);x.fillStyle='rgba(255,255,255,.14)';x.fillRect(7+c*20,8+r*17,13,2)}});
+ const facadeTex=ctex(512,1024,(x,w,h)=>{x.fillStyle='#b9bfc2';x.fillRect(0,0,w,h);x.fillStyle='rgba(255,255,255,.12)';x.fillRect(0,0,3,h);for(let r=0;r<12;r++)for(let c=0;c<8;c++){const lit=cr()<.075,cw=64,ch=85.33,wx=4+c*cw+8,wy=10+r*ch;x.fillStyle='#566168';x.fillRect(wx-2,wy-2,52,64);x.fillStyle=lit?'#ddc9a3':(cr()<.5?'#30444f':'#243540');x.fillRect(wx,wy,48,60);x.fillStyle='rgba(255,255,255,.16)';x.fillRect(wx,wy,48,3);x.fillRect(wx+23,wy,2,60);x.fillStyle='rgba(0,0,0,.22)';x.fillRect(wx,wy+57,48,3)}x.fillStyle='rgba(34,40,44,.16)';for(let r=0;r<=12;r++)x.fillRect(0,Math.round(r*85.33),w,2)});
  const facadeMat=new THREE.MeshStandardMaterial({map:facadeTex,roughness:.78,metalness:.12,color:0xffffff});
  const cityGroundTex=asphaltTex.clone();cityGroundTex.needsUpdate=true;cityGroundTex.repeat.set(14,20);
  const cityGround=new THREE.Mesh(new THREE.PlaneGeometry(280,392),new THREE.MeshStandardMaterial({map:cityGroundTex,color:0xb0b6b8,roughness:.93,metalness:.03}));cityGround.rotation.x=-Math.PI/2;cityGround.position.set(183,.004,-133);cityGround.receiveShadow=true;world.add(cityGround);
@@ -464,77 +464,159 @@ function applyPaintWear(w){for(const m of carPaintMats){const c=new THREE.Color(
 function updatePaintWear(){const w=Math.round(damage*2)/200;if(w===wornDamage)return;wornDamage=w;applyPaintWear(w)}
 function setPaint(i){paintIndex=(i+paintPalette.length)%paintPalette.length;const [name,hex]=paintPalette[paintIndex];for(const m of carPaintMats){m.userData.baseHex=hex;m.color.setHex(hex)}debrisPaintMat.color.setHex(hex);wornDamage=-1;updatePaintWear();const b=document.getElementById('cyclePaint');if(b)b.textContent=name}
 
-// ---- Node/beam soft-body damage cage (BeamNG-style coarse lattice) ----
-// The rigid chassis handles driving; a 24-node spring lattice handles local crush, elastic wobble and permanent set.
-const SB_N=24,SB_YIELD=.035,SB_ELASTIC_MAX=.85,SB_PLASTIC_MAX=1.15;
+// ---- Node/beam soft-body damage cage (BeamNG-style lattice) ----
+// The rigid chassis handles gross driving; a 5x9x3 spring lattice (135 nodes, 814 beams) handles local crush,
+// elastic shockwaves, buckled panels and permanent set. Geometry vertices sample the lattice trilinearly, and
+// normals follow the local deformation gradient so crumples catch light correctly.
+const SB_X0=-2.25,SB_X1=2.25,SB_Y0=.2,SB_Y1=2.6,SB_Z0=-4.8,SB_Z1=4.8;
+const SB_NX=4,SB_NY=2,SB_NZ=8,SB_N=(SB_NX+1)*(SB_NY+1)*(SB_NZ+1);
+const SB_DX=(SB_X1-SB_X0)/SB_NX,SB_DY=(SB_Y1-SB_Y0)/SB_NY,SB_DZ=(SB_Z1-SB_Z0)/SB_NZ;
+const SB_SZ=SB_NX+1,SB_SY=(SB_NX+1)*(SB_NZ+1);
+const SB_YIELD=.05,SB_ELASTIC_MAX=.9,SB_PLASTIC_MAX=1.7;
 const sbRest=new Float32Array(SB_N*3),sbPlastic=new Float32Array(SB_N*3),sbElastic=new Float32Array(SB_N*3),sbVel=new Float32Array(SB_N*3),sbForce=new Float32Array(SB_N*3);
-(function(){const X=[-1.55,0,1.55],Z=[-3.55,-1.2,1.2,3.55],Y=[.55,1.75];let n=0;for(let iy=0;iy<2;iy++)for(let iz=0;iz<4;iz++)for(let ix=0;ix<3;ix++,n++){sbRest[n*3]=X[ix];sbRest[n*3+1]=Y[iy];sbRest[n*3+2]=Z[iz]}})();
-const SB_IDX=(ix,iz,iy)=>ix+3*(iz+4*iy),sbBeams=[];
-(function(){const add=(i,j,k=1)=>{const a=i*3,b=j*3,dx=sbRest[b]-sbRest[a],dy=sbRest[b+1]-sbRest[a+1],dz=sbRest[b+2]-sbRest[a+2],l=Math.hypot(dx,dy,dz)||1;sbBeams.push([i,j,dx/l,dy/l,dz/l,k])};
- for(let iy=0;iy<2;iy++)for(let iz=0;iz<4;iz++)for(let ix=0;ix<3;ix++){const i=SB_IDX(ix,iz,iy);if(ix<2)add(i,SB_IDX(ix+1,iz,iy));if(iz<3)add(i,SB_IDX(ix,iz+1,iy));if(iy<1)add(i,SB_IDX(ix,iz,iy+1),.8);if(ix<2&&iz<3){add(i,SB_IDX(ix+1,iz+1,iy),.55);add(SB_IDX(ix+1,iz,iy),SB_IDX(ix,iz+1,iy),.55)}if(ix<2&&iy<1)add(i,SB_IDX(ix+1,iz,iy+1),.5)}})();
-let deformTarget=null,dentFollow=0,dentTimer=0,sbVisPitch=0,sbVisRoll=0,sbVisY=0,dentMaxDisp=0,dentMoved=0;
+const SB_IDX=(ix,iy,iz)=>ix+SB_SZ*(iz+(SB_NZ+1)*iy);
+for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){const o=SB_IDX(ix,iy,iz)*3;sbRest[o]=SB_X0+ix*SB_DX;sbRest[o+1]=SB_Y0+iy*SB_DY;sbRest[o+2]=SB_Z0+iz*SB_DZ}
+const sbBeams=[];
+(function(){
+ const add=(i,j,k=1)=>{const a=i*3,b=j*3,dx=sbRest[b]-sbRest[a],dy=sbRest[b+1]-sbRest[a+1],dz=sbRest[b+2]-sbRest[a+2],l=Math.hypot(dx,dy,dz)||1;sbBeams.push([i,j,dx/l,dy/l,dz/l,k])};
+ for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){
+  const i=SB_IDX(ix,iy,iz);
+  if(ix<SB_NX)add(i,SB_IDX(ix+1,iy,iz));
+  if(iz<SB_NZ)add(i,SB_IDX(ix,iy,iz+1));
+  if(iy<SB_NY)add(i,SB_IDX(ix,iy+1,iz),.9);
+  if(ix<SB_NX&&iz<SB_NZ){add(i,SB_IDX(ix+1,iy,iz+1),.5);add(SB_IDX(ix+1,iy,iz),SB_IDX(ix,iy,iz+1),.5)}
+  if(ix<SB_NX&&iy<SB_NY){add(i,SB_IDX(ix+1,iy+1,iz),.45);add(SB_IDX(ix+1,iy,iz),SB_IDX(ix,iy+1,iz),.45)}
+  if(iz<SB_NZ&&iy<SB_NY){add(i,SB_IDX(ix,iy+1,iz+1),.45);add(SB_IDX(ix,iy,iz+1),SB_IDX(ix,iy+1,iz),.45)}
+ }
+})();
+let deformTarget=null,dentFollow=0,dentTimer=0,sbVisPitch=0,sbVisRoll=0,sbVisY=0,dentMaxDisp=0,dentMoved=0,sbAwake=false,sbQuiet=0,sbSeed=1;
+const sbHash=(n,s)=>{const x=Math.sin((n+1)*127.1+s*311.7)*43758.5453;return x-Math.floor(x)};
+const sbDisp=new Float32Array(SB_N*3);
 function makeDeformTarget(defs){
  return defs.map(d=>{
-  const mesh=d.mesh,pos=mesh.geometry.attributes.position,n=pos.count,orig=new Float32Array(pos.array),nodeIdx=new Uint8Array(n*3),wts=new Float32Array(n*3);
+  const mesh=d.mesh,pos=mesh.geometry.attributes.position,n=pos.count,orig=new Float32Array(pos.array),norAttr=mesh.geometry.attributes.normal,origNor=norAttr?new Float32Array(norAttr.array):null;
+  const ixA=new Uint8Array(n),iyA=new Uint8Array(n),izA=new Uint8Array(n),fxA=new Float32Array(n),fyA=new Float32Array(n),fzA=new Float32Array(n);
   const rot=d.rot,sc=d.scale,off=d.offset||[0,0,0];
   for(let v=0;v<n;v++){
-   const k=v*3,px=rot*orig[k]*sc+off[0],py=orig[k+1]*sc+off[1],pz=rot*orig[k+2]*sc+off[2];let b0=0,b1=0,b2=0,d0=1e9,d1=1e9,d2=1e9;
-   for(let ni=0;ni<SB_N;ni++){const o=ni*3,dx=sbRest[o]-px,dy=sbRest[o+1]-py,dz=sbRest[o+2]-pz,dd=dx*dx+dy*dy+dz*dz;if(dd<d0){d2=d1;b2=b1;d1=d0;b1=b0;d0=dd;b0=ni}else if(dd<d1){d2=d1;b2=b1;d1=dd;b1=ni}else if(dd<d2){d2=dd;b2=ni}}
-   const w0=1/(d0+.08),w1=1/(d1+.08),w2=1/(d2+.08),ws=w0+w1+w2;
-   nodeIdx[k]=b0;nodeIdx[k+1]=b1;nodeIdx[k+2]=b2;wts[k]=w0/ws;wts[k+1]=w1/ws;wts[k+2]=w2/ws;
+   const k=v*3,px=rot*orig[k]*sc+off[0],py=orig[k+1]*sc+off[1],pz=rot*orig[k+2]*sc+off[2];
+   let ux=Math.max(0,Math.min(SB_NX-.0001,(px-SB_X0)/SB_DX)),uy=Math.max(0,Math.min(SB_NY-.0001,(py-SB_Y0)/SB_DY)),uz=Math.max(0,Math.min(SB_NZ-.0001,(pz-SB_Z0)/SB_DZ));
+   const ix=Math.floor(ux),iy=Math.floor(uy),iz=Math.floor(uz);ixA[v]=ix;iyA[v]=iy;izA[v]=iz;fxA[v]=ux-ix;fyA[v]=uy-iy;fzA[v]=uz-iz;
   }
-  mesh.frustumCulled=false;return {mesh,pos,orig,nodeIdx,wts,rot,invScale:1/sc};
+  mesh.frustumCulled=false;return {mesh,pos,orig,norAttr,origNor,ixA,iyA,izA,fxA,fyA,fzA,rot,invScale:1/sc};
  });
 }
 function setDeformTarget(defs){deformTarget=makeDeformTarget(defs);applySoftDents()}
-function applySoftDents(){
+function applySoftDents(withNormals=true){
  if(!deformTarget||!deformTarget.length)return;
+ const D=sbDisp;for(let i=0,n=SB_N*3;i<n;i++)D[i]=sbPlastic[i]+sbElastic[i];
+ const invDX=1/SB_DX,invDY=1/SB_DY,invDZ=1/SB_DZ;
  let maxD=0,moved=0;
- for(const d of deformTarget){
-  const pos=d.pos,arr=pos.array,orig=d.orig,ni=d.nodeIdx,wt=d.wts,rot=d.rot,isc=d.invScale,n=pos.count;
-  for(let v=0,k=0;v<n;v++,k+=3){
-   const a=ni[k]*3,b=ni[k+1]*3,c=ni[k+2]*3,wa=wt[k],wb=wt[k+1],wc=wt[k+2];
-   const dx=(sbPlastic[a]+sbElastic[a])*wa+(sbPlastic[b]+sbElastic[b])*wb+(sbPlastic[c]+sbElastic[c])*wc;
-   const dy=(sbPlastic[a+1]+sbElastic[a+1])*wa+(sbPlastic[b+1]+sbElastic[b+1])*wb+(sbPlastic[c+1]+sbElastic[c+1])*wc;
-   const dz=(sbPlastic[a+2]+sbElastic[a+2])*wa+(sbPlastic[b+2]+sbElastic[b+2])*wb+(sbPlastic[c+2]+sbElastic[c+2])*wc;
-   arr[k]=orig[k]+rot*dx*isc;arr[k+1]=orig[k+1]+dy*isc;arr[k+2]=orig[k+2]+rot*dz*isc;
-   const len=Math.hypot(dx,dy,dz);if(len>maxD)maxD=len;if(len>.005)moved++;
+ for(const t of deformTarget){
+  const pos=t.pos,arr=pos.array,orig=t.orig,n=pos.count,na=t.norAttr,naArr=na?na.array:null,origNor=t.origNor;
+  const ixA=t.ixA,iyA=t.iyA,izA=t.izA,fxA=t.fxA,fyA=t.fyA,fzA=t.fzA,rot=t.rot,isc=t.invScale;
+  for(let v=0;v<n;v++){
+   const fx=fxA[v],fy=fyA[v],fz=fzA[v],b=ixA[v]+SB_SZ*(izA[v]+(SB_NZ+1)*iyA[v]);
+   const i000=b,i100=b+1,i010=b+SB_SZ,i110=i010+1,i001=b+SB_SY,i101=i001+1,i011=i001+SB_SZ,i111=i011+1;
+   const wx0=1-fx,wx1=fx,wy0=1-fy,wy1=fy,wz0=1-fz,wz1=fz;
+   const w000=wx0*wy0*wz0,w100=wx1*wy0*wz0,w010=wx0*wy1*wz0,w110=wx1*wy1*wz0,w001=wx0*wy0*wz1,w101=wx1*wy0*wz1,w011=wx0*wy1*wz1,w111=wx1*wy1*wz1;
+   const n000=i000*3,n100=i100*3,n010=i010*3,n110=i110*3,n001=i001*3,n101=i101*3,n011=i011*3,n111=i111*3;
+   const dx=D[n000]*w000+D[n100]*w100+D[n010]*w010+D[n110]*w110+D[n001]*w001+D[n101]*w101+D[n011]*w011+D[n111]*w111;
+   const dy=D[n000+1]*w000+D[n100+1]*w100+D[n010+1]*w010+D[n110+1]*w110+D[n001+1]*w001+D[n101+1]*w101+D[n011+1]*w011+D[n111+1]*w111;
+   const dz=D[n000+2]*w000+D[n100+2]*w100+D[n010+2]*w010+D[n110+2]*w110+D[n001+2]*w001+D[n101+2]*w101+D[n011+2]*w011+D[n111+2]*w111;
+   const k=v*3;arr[k]=orig[k]+rot*dx*isc;arr[k+1]=orig[k+1]+dy*isc;arr[k+2]=orig[k+2]+rot*dz*isc;
+   if(withNormals&&naArr&&origNor){
+    // dD/dx, dD/dy, dD/dz from the trilinear field
+    const ax0=wy0*wz0,ax1=wy1*wz0,ax2=wy0*wz1,ax3=wy1*wz1,ay0=wx0*wz0,ay1=wx1*wz0,ay2=wx0*wz1,ay3=wx1*wz1,az0=wx0*wy0,az1=wx1*wy0,az2=wx0*wy1,az3=wx1*wy1;
+    const gxx=((D[n100]-D[n000])*ax0+(D[n110]-D[n010])*ax1+(D[n101]-D[n001])*ax2+(D[n111]-D[n011])*ax3)*invDX;
+    const gxy=((D[n010]-D[n000])*ay0+(D[n110]-D[n100])*ay1+(D[n011]-D[n001])*ay2+(D[n111]-D[n101])*ay3)*invDY;
+    const gxz=((D[n001]-D[n000])*az0+(D[n101]-D[n100])*az1+(D[n011]-D[n010])*az2+(D[n111]-D[n110])*az3)*invDZ;
+    const gyx=((D[n100+1]-D[n000+1])*ax0+(D[n110+1]-D[n010+1])*ax1+(D[n101+1]-D[n001+1])*ax2+(D[n111+1]-D[n011+1])*ax3)*invDX;
+    const gyy=((D[n010+1]-D[n000+1])*ay0+(D[n110+1]-D[n100+1])*ay1+(D[n011+1]-D[n001+1])*ay2+(D[n111+1]-D[n101+1])*ay3)*invDY;
+    const gyz=((D[n001+1]-D[n000+1])*az0+(D[n101+1]-D[n100+1])*az1+(D[n011+1]-D[n010+1])*az2+(D[n111+1]-D[n110+1])*az3)*invDZ;
+    const gzx=((D[n100+2]-D[n000+2])*ax0+(D[n110+2]-D[n010+2])*ax1+(D[n101+2]-D[n001+2])*ax2+(D[n111+2]-D[n011+2])*ax3)*invDX;
+    const gzy=((D[n010+2]-D[n000+2])*ay0+(D[n110+2]-D[n100+2])*ay1+(D[n011+2]-D[n001+2])*ay2+(D[n111+2]-D[n101+2])*ay3)*invDY;
+    const gzz=((D[n001+2]-D[n000+2])*az0+(D[n101+2]-D[n100+2])*az1+(D[n011+2]-D[n010+2])*az2+(D[n111+2]-D[n110+2])*az3)*invDZ;
+    // F = I + grad(D); cofactor columns are f1 x f2, f2 x f0, f0 x f1
+    const f0x=1+gxx,f0y=gyx,f0z=gzx,f1x=gxy,f1y=1+gyy,f1z=gzy,f2x=gxz,f2y=gyz,f2z=1+gzz;
+    const c0x=f1y*f2z-f1z*f2y,c0y=f1z*f2x-f1x*f2z,c0z=f1x*f2y-f1y*f2x;
+    const c1x=f2y*f0z-f2z*f0y,c1y=f2z*f0x-f2x*f0z,c1z=f2x*f0y-f2y*f0x;
+    const c2x=f0y*f1z-f0z*f1y,c2y=f0z*f1x-f0x*f1z,c2z=f0x*f1y-f0y*f1x;
+    const nx=rot*origNor[k],ny=origNor[k+1],nz=rot*origNor[k+2];
+    let ox=c0x*nx+c1x*ny+c2x*nz,oy=c0y*nx+c1y*ny+c2y*nz,oz=c0z*nx+c1z*ny+c2z*nz;
+    const ol=Math.hypot(ox,oy,oz)||1;naArr[k]=rot*ox/ol;naArr[k+1]=oy/ol;naArr[k+2]=rot*oz/ol;
+   }
+   const len=Math.hypot(dx,dy,dz);if(len>maxD)maxD=len;if(len>.01)moved++;
   }
-  pos.needsUpdate=true;
+  pos.needsUpdate=true;if(na)na.needsUpdate=true;
  }
  dentMaxDisp=maxD;dentMoved=moved;
 }
 function resetSoftBodyState(){
- sbPlastic.fill(0);sbElastic.fill(0);sbVel.fill(0);sbForce.fill(0);sbVisPitch=0;sbVisRoll=0;sbVisY=0;dentFollow=0;dentTimer=0;dentMaxDisp=0;dentMoved=0;
- if(deformTarget)for(const d of deformTarget){d.pos.array.set(d.orig);d.pos.needsUpdate=true}
+ sbPlastic.fill(0);sbElastic.fill(0);sbVel.fill(0);sbForce.fill(0);sbVisPitch=0;sbVisRoll=0;sbVisY=0;dentFollow=0;dentTimer=0;dentMaxDisp=0;dentMoved=0;sbAwake=false;sbQuiet=0;
+ if(deformTarget)for(const d of deformTarget){d.pos.array.set(d.orig);d.pos.needsUpdate=true;if(d.norAttr&&d.origNor){d.norAttr.array.set(d.origNor);d.norAttr.needsUpdate=true}}
 }
-function softImpact(nx,nz,sev){
+function softImpact(nx,nz,sev,lat=0){
+ const sevKmh=sev*SPEED_KMH;if(sevKmh<5.5)return;
  const ca=Math.cos(car.a),sa=Math.sin(car.a),lnx=nx*ca-nz*sa,lnz=nx*sa+nz*ca;
- const side=Math.abs(lnx)>Math.abs(lnz),px=-lnx*(side?2.15:.55),pz=-lnz*(side?.55:4.3),py=1.05,imp=Math.min(16,sev*.95+.5),sig2=2*1.45*1.45;
+ const e=Math.max(0,sev-.45),crush=Math.min(1.52,.058*Math.pow(e,1.28));
+ if(crush<.012)return;
+ // Contact patch on the car surface facing the obstacle: support point of the footprint along -normal.
+ const hw=2.08,hl=4.4,tx=Math.abs(lnx)>1e-4?hw/Math.abs(lnx):1e9,tz=Math.abs(lnz)>1e-4?hl/Math.abs(lnz):1e9,t=Math.min(tx,tz);
+ const txl=-lnz,tzl=lnx,px=-lnx*t+txl*lat,py=.86,pz=-lnz*t+tzl*lat,sigX2=2*1.0*1.0,sigZ2=2*1.2*1.2,sigY2=2*1.0*1.0;
+ const ws=new Float32Array(SB_N);let maxW=0;
+ for(let n=0;n<SB_N;n++){const o=n*3,dx=sbRest[o]-px,dy=(sbRest[o+1]-py)*.85,dz=sbRest[o+2]-pz,w=Math.exp(-(dx*dx/sigX2+dy*dy/sigY2+dz*dz/sigZ2));ws[n]=w;if(w>maxW)maxW=w}
+ if(maxW<1e-4)return;
+ const imp=Math.min(15,sev*.42+.55),maxHalf=Math.abs(txl)*2.1+Math.abs(tzl)*4.2;
+ sbSeed=(sbSeed*1.73+2.41)%97.3;
  for(let n=0;n<SB_N;n++){
-  const o=n*3,dx=sbRest[o]-px,dy=(sbRest[o+1]-py)*.65,dz=sbRest[o+2]-pz,w=Math.exp(-(dx*dx+dy*dy+dz*dz)/sig2);if(w<.035)continue;
-  const vAdd=imp*w*.95;sbVel[o]+=lnx*vAdd;sbVel[o+2]+=lnz*vAdd;
-  const pAdd=Math.min(.18,imp*w*.03);sbPlastic[o]+=lnx*pAdd;sbPlastic[o+2]+=lnz*pAdd;
+  const w=ws[n]/maxW;if(w<.012)continue;
+  const o=n*3,rx=sbRest[o],ry=sbRest[o+1],rz=sbRest[o+2],h1=sbHash(n,sbSeed),h2=sbHash(n+57,sbSeed),h3=sbHash(n+131,sbSeed);
+  // Per-node variation folds the sheet unevenly instead of shrinking it uniformly.
+  const amp=crush*w*(.78+h1*.46);
+  // 80% of the crush is permanent set, 20% rides the elastic lattice so panels spring back and wobble.
+  sbPlastic[o]+=lnx*amp*.8;sbPlastic[o+2]+=lnz*amp*.8;
+  sbElastic[o]+=lnx*amp*.2;sbElastic[o+2]+=lnz*amp*.2;
+  // Struck metal folds: sides bulge away from the hit centre, panels ripple sideways, and the upper body buckles up.
+  const lt=Math.max(-1,Math.min(1,(rx*txl+rz*tzl)/maxHalf)),lat=lt*.16+(h2-.5)*.4;
+  sbPlastic[o]+=txl*lat*amp;sbPlastic[o+2]+=tzl*lat*amp;
+  const top=Math.max(0,Math.min(1,(ry-1.25)/1.35));
+  sbPlastic[o+1]+=amp*(top*(.22+.24*h3)+(h3-.5)*.11);
+  // Shockwave kick: the elastic cage receives the impulse and rings outward from the contact patch.
+  const vk=imp*w*(.75+.5*h2);sbVel[o]+=lnx*vk;sbVel[o+2]+=lnz*vk;sbVel[o+1]+=w*top*.4*vk;
  }
- for(let n=0;n<SB_N;n++){const o=n*3,pl=Math.hypot(sbPlastic[o],sbPlastic[o+1],sbPlastic[o+2]);if(pl>SB_PLASTIC_MAX){const s=SB_PLASTIC_MAX/pl;sbPlastic[o]*=s;sbPlastic[o+1]*=s;sbPlastic[o+2]*=s}}
- dentFollow=.26;dentTimer=.055;applySoftDents();
+ for(let n=0;n<SB_N;n++){
+  const o=n*3,pl=Math.hypot(sbPlastic[o],sbPlastic[o+1],sbPlastic[o+2]);if(pl>SB_PLASTIC_MAX){const s=SB_PLASTIC_MAX/pl;sbPlastic[o]*=s;sbPlastic[o+1]*=s;sbPlastic[o+2]*=s}
+  const el=Math.hypot(sbElastic[o],sbElastic[o+1],sbElastic[o+2]);if(el>SB_ELASTIC_MAX){const s=SB_ELASTIC_MAX/el;sbElastic[o]*=s;sbElastic[o+1]*=s;sbElastic[o+2]*=s}
+ }
+ sbAwake=true;sbQuiet=0;dentFollow=.85;dentTimer=0;applySoftDents();
 }
 function stepSoftBody(dt){
- const E=sbElastic,V=sbVel,F=sbForce,P=sbPlastic;F.fill(0);
- for(let n=0;n<SB_N;n++){const o=n*3;F[o]+=-150*E[o]-10*V[o];F[o+1]+=-150*E[o+1]-10*V[o+1];F[o+2]+=-150*E[o+2]-10*V[o+2]}
- for(const bm of sbBeams){const i=bm[0]*3,j=bm[1]*3,dx=bm[2],dy=bm[3],dz=bm[4],w=bm[5];const rel=(E[j]-E[i])*dx+(E[j+1]-E[i+1])*dy+(E[j+2]-E[i+2])*dz,relv=(V[j]-V[i])*dx+(V[j+1]-V[i+1])*dy+(V[j+2]-V[i+2])*dz,f=(110*rel+11*relv)*w;F[i]+=f*dx;F[i+1]+=f*dy;F[i+2]+=f*dz;F[j]-=f*dx;F[j+1]-=f*dy;F[j+2]-=f*dz}
- for(let n=0;n<SB_N;n++){
-  const o=n*3;V[o]+=F[o]*dt;V[o+1]+=F[o+1]*dt;V[o+2]+=F[o+2]*dt;E[o]+=V[o]*dt;E[o+1]+=V[o+1]*dt;E[o+2]+=V[o+2]*dt;
-  const len=Math.hypot(E[o],E[o+1],E[o+2]);
-  if(len>SB_YIELD){const move=Math.min(len-SB_YIELD,3.2*dt);P[o]+=E[o]/len*move;P[o+1]+=E[o+1]/len*move;P[o+2]+=E[o+2]/len*move;E[o]-=E[o]/len*move;E[o+1]-=E[o+1]/len*move;E[o+2]-=E[o+2]/len*move}
-  const pl=Math.hypot(P[o],P[o+1],P[o+2]);if(pl>SB_PLASTIC_MAX){const s=SB_PLASTIC_MAX/pl;P[o]*=s;P[o+1]*=s;P[o+2]*=s}
-  const el=Math.hypot(E[o],E[o+1],E[o+2]);if(el>SB_ELASTIC_MAX){const s=SB_ELASTIC_MAX/el;E[o]*=s;E[o+1]*=s;E[o+2]*=s}
+ if(!sbAwake)return;
+ const sub=dt>.011?2:1,h=dt/sub,E=sbElastic,V=sbVel,F=sbForce,P=sbPlastic;
+ for(let s=0;s<sub;s++){
+  F.fill(0);
+  for(let n=0;n<SB_N;n++){const o=n*3;F[o]+=-85*E[o]-5.5*V[o];F[o+1]+=-85*E[o+1]-5.5*V[o+1];F[o+2]+=-85*E[o+2]-5.5*V[o+2]}
+  for(const bm of sbBeams){const i=bm[0]*3,j=bm[1]*3,dx=bm[2],dy=bm[3],dz=bm[4],w=bm[5];const rel=(E[j]-E[i])*dx+(E[j+1]-E[i+1])*dy+(E[j+2]-E[i+2])*dz,relv=(V[j]-V[i])*dx+(V[j+1]-V[i+1])*dy+(V[j+2]-V[i+2])*dz,f=(95*rel+8*relv)*w;F[i]+=f*dx;F[i+1]+=f*dy;F[i+2]+=f*dz;F[j]-=f*dx;F[j+1]-=f*dy;F[j+2]-=f*dz}
+  for(let n=0;n<SB_N;n++){
+   const o=n*3;V[o]+=F[o]*h;V[o+1]+=F[o+1]*h;V[o+2]+=F[o+2]*h;E[o]+=V[o]*h;E[o+1]+=V[o+1]*h;E[o+2]+=V[o+2]*h;
+   const len=Math.hypot(E[o],E[o+1],E[o+2]);
+   if(len>SB_YIELD){const move=Math.min(len-SB_YIELD,4.8*h);P[o]+=E[o]/len*move;P[o+1]+=E[o+1]/len*move;P[o+2]+=E[o+2]/len*move;E[o]-=E[o]/len*move;E[o+1]-=E[o+1]/len*move;E[o+2]-=E[o+2]/len*move}
+   const pl=Math.hypot(P[o],P[o+1],P[o+2]);if(pl>SB_PLASTIC_MAX){const sc=SB_PLASTIC_MAX/pl;P[o]*=sc;P[o+1]*=sc;P[o+2]*=sc}
+   const el=Math.hypot(E[o],E[o+1],E[o+2]);if(el>SB_ELASTIC_MAX){const sc=SB_ELASTIC_MAX/el;E[o]*=sc;E[o+1]*=sc;E[o+2]*=sc}
+  }
  }
- let fz=0,nf=0,rz=0,nr=0,lx=0,nl=0,rx=0,nr2=0,ey=0;
- for(let n=0;n<SB_N;n++){const o=n*3;ey+=E[o+1];if(sbRest[o+2]<0){fz+=E[o+2];nf++}else{rz+=E[o+2];nr++}if(sbRest[o]<0){lx+=E[o];nl++}else{rx+=E[o];nr2++}}
- const K=.035;sbVisPitch=Math.max(-.075,Math.min(.075,(rz/nr-fz/nf)*K));sbVisRoll=Math.max(-.075,Math.min(.075,((lx/nl)-(rx/nr2))*-K*.9));sbVisY=Math.max(-.06,Math.min(.06,ey/SB_N*.24));
+ let fz=0,nf=0,rz=0,nr=0,lx=0,nl=0,rx=0,nr2=0,ey=0,maxE=0,maxV=0;
+ for(let n=0;n<SB_N;n++){
+  const o=n*3;ey+=E[o+1];
+  if(sbRest[o+2]<0){fz+=E[o+2];nf++}else{rz+=E[o+2];nr++}
+  if(sbRest[o]<0){lx+=E[o];nl++}else{rx+=E[o];nr2++}
+  const el=Math.hypot(E[o],E[o+1],E[o+2]);if(el>maxE)maxE=el;const vl=Math.hypot(V[o],V[o+1],V[o+2]);if(vl>maxV)maxV=vl;
+ }
+ const K=.04;sbVisPitch=Math.max(-.09,Math.min(.09,(rz/nr-fz/nf)*K));sbVisRoll=Math.max(-.085,Math.min(.085,((lx/nl)-(rx/nr2))*-K*.9));sbVisY=Math.max(-.07,Math.min(.07,ey/SB_N*.28));
+ if(maxE<.0015&&maxV<.018){sbQuiet+=dt;if(sbQuiet>.65){E.fill(0);V.fill(0);sbAwake=false}}else sbQuiet=0;
 }
-function updateDentFollow(dt){if(dentFollow>0){dentFollow-=dt;dentTimer-=dt;if(dentTimer<=0){dentTimer=.085;applySoftDents()}}}
+let dentNormalFlip=false;
+function updateDentFollow(dt){if(dentFollow>0){dentFollow-=dt;dentTimer-=dt;if(dentTimer<=0||dentFollow<=0){dentTimer=.06;dentNormalFlip=!dentNormalFlip;applySoftDents(dentNormalFlip||dentFollow<=0)}}}
 setDeformTarget([{mesh:fallbackBody,rot:1,scale:1,offset:[0,1.05,0]},{mesh:fallbackRoof,rot:1,scale:1,offset:[0,1.95,-.3]}]);
 
 let wallCool=0;
@@ -544,7 +626,7 @@ const WALL_LEFT=-44,WALL_RIGHT=323.4,WALL_TOP=62.2,WALL_BOTTOM=-328.2,WALL_TH=.7
 function wallBounds(a=car.a){const c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a)),ex=c*CAR_HALF_W+s*CAR_HALF_L,ez=s*CAR_HALF_W+c*CAR_HALF_L;return{xMin:WALL_LEFT+WALL_TH+ex,xMax:WALL_RIGHT-WALL_TH-ex,zMin:WALL_BOTTOM+WALL_TH+ez,zMax:WALL_TOP-WALL_TH-ez,ex,ez}}
 function collide(nx,nz,ox,oz,o,cooldown=0){
  const vn=car.vx*nx+car.vz*nz;if(vn>=0)return;
- const vImpact=-vn,rest=.12;car.vx+=nx*(1+rest)*vImpact;car.vz+=nz*(1+rest)*vImpact;
+ const vImpact=-vn,rest=.07;car.vx+=nx*(1+rest)*vImpact;car.vz+=nz*(1+rest)*vImpact;
  const tx=-nz,tz=nx,vT=car.vx*tx+car.vz*tz,vTang=Math.abs(vT),friction=o?.42:.3;
  car.vx-=tx*vT*friction;car.vz-=tz*vT*friction;
  car.yawVel=Math.max(-1.8,Math.min(1.8,car.yawVel+(ox*nz-oz*nx)*vImpact*.007));
@@ -552,12 +634,14 @@ function collide(nx,nz,ox,oz,o,cooldown=0){
  if(o)o.cool=.28;else wallCool=.28;
  const ca=Math.cos(car.a),sa=Math.sin(car.a),lnx=nx*ca-nz*sa,lnz=nx*sa+nz*ca;
  const side=Math.abs(lnx)>Math.abs(lnz),ext=side?2.3:4.6,cx=car.x-nx*ext,cz=car.z-nz*ext,cy=car.y+1.15;
- const kmh=vImpact*11.52,sev=Math.sqrt(vImpact*vImpact+(vTang*.36)*(vTang*.36)),sevKmh=sev*11.52;
- softImpact(nx,nz,sev);
- if(sevKmh>14)spawnDebris(cx,cy,cz,Math.max(3,Math.min(13,Math.round(sevKmh/15))));
- impact=Math.max(impact,29*sev);shake=Math.max(shake,Math.min(.95,vImpact*.036+sevKmh*.002));
- if(sevKmh>5){
-  const add=Math.min(55,Math.max(2.2,Math.pow(sevKmh/100,1.25)*32)*(side?1.08:1));
+ const kmh=vImpact*11.52,sev=Math.sqrt(vImpact*vImpact+(vTang*.36)*(vTang*.36)),sevKmh=sev*11.52,softSev=Math.sqrt(vImpact*vImpact+(vTang*.18)*(vTang*.18)),softSevKmh=softSev*11.52;
+ // Off-centre hits near an obstacle corner crush the struck corner rather than the whole face.
+ let lat=0;if(o&&o.w&&o.d){if(Math.abs(nx)>Math.abs(nz))lat=Math.max(-o.d/2,Math.min(o.d/2,car.z-o.z))-(car.z-o.z);else lat=Math.max(-o.w/2,Math.min(o.w/2,car.x-o.x))-(car.x-o.x)}
+ softImpact(nx,nz,softSev,lat);
+ if(softSevKmh>14)spawnDebris(cx,cy,cz,Math.max(3,Math.min(13,Math.round(softSevKmh/15))));
+ impact=Math.max(29*sev,29*softSev);shake=Math.max(shake,Math.min(.95,vImpact*.036+sevKmh*.002));
+ if(softSevKmh>5){
+  const add=Math.min(55,Math.max(2.2,Math.pow(softSevKmh/100,1.25)*32)*(side?1.08:1));
   if(add>.3){damage=Math.min(100,damage+add);car.damaged=true;crashTime=.55;const alert=document.getElementById('crashAlert');alert.classList.remove('show');void alert.offsetWidth;alert.classList.add('show')}
  }
  if(o&&o.box&&kmh>14){const d=Math.min(.8,o.deform+Math.max(.025,sev*.018));o.deform=d;o.hit=1;const ax=Math.abs(nx)>Math.abs(nz)?'x':'z';o.box.scale[ax]=Math.max(.48,1-d*.6);o.box.scale.y=Math.max(.82,1-d*.15);o.group.position.set(o.x-nx*d*1.4,0,o.z-nz*d*1.4);o.group.rotation.z=(Math.random()-.5)*d*.14;o.group.rotation.x=(Math.random()-.5)*d*.08}
@@ -722,10 +806,10 @@ function updateEngineAudio(dt){
  n.body.frequency.setTargetAtTime(Math.min(520,f*1.4),t,.05);
 }
 const panel=document.getElementById('panel');document.getElementById('menuBtn').onclick=()=>panel.classList.toggle('open');document.getElementById('resetBtn').onclick=reset;document.getElementById('toggleBlocks').onclick=e=>{blocks=!blocks;e.target.textContent=blocks?'ON':'OFF'};document.getElementById('toggleLight').onclick=e=>{sunset=!sunset;e.target.textContent=sunset?'DUSK':'DAY';applyTimeOfDay(sunset)};document.getElementById('cyclePaint').onclick=()=>setPaint(paintIndex+1);document.getElementById('toggleAudio').onclick=()=>setAudioEnabled(!audioOn);
-const basePixelRatio=pixelRatio;let perfWarm=0,perfAvg=16.7,perfCool=0,lowTier=false;
-function setLowTier(){if(lowTier)return;lowTier=true;sun.castShadow=false;renderer.shadowMap.enabled=false;scene.traverse(o=>{if(o.isMesh){const ms=Array.isArray(o.material)?o.material:[o.material];for(const m of ms)if(m)m.needsUpdate=true}});perfCool=2}
-function adaptQuality(rawMs,frame){perfWarm+=frame;if(perfWarm<2.5)return;perfAvg+=(rawMs-perfAvg)*.045;perfCool-=frame;if(perfCool>0)return;if(perfAvg>27&&pixelRatio>basePixelRatio*.6){pixelRatio=Math.max(basePixelRatio*.6,pixelRatio*.86);renderer.setPixelRatio(pixelRatio);perfCool=1.1}else if(perfAvg>42&&pixelRatio<=basePixelRatio*.62&&!lowTier){setLowTier()}else if(perfAvg<15.5&&pixelRatio<basePixelRatio&&!lowTier){pixelRatio=Math.min(basePixelRatio,pixelRatio*1.06);renderer.setPixelRatio(pixelRatio);perfCool=2.2}}
-let last=performance.now();function loop(t){const rawMs=Math.min(250,Math.max(0,t-last));last=t;const frame=rawMs/1000;if(frame>0){const steps=Math.min(14,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(rawMs,frame)}renderCamera(frame);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}},get heroCar(){return heroCar},get liteCar(){return liteCar},get wheels(){return {hero:heroWheels,lite:liteWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved}},get quality(){return {pixelRatio,perfAvg,lowTier}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},topSpeed:TOP_SPEED};
+const basePixelRatio=pixelRatio,minPixelRatio=Math.max(1,basePixelRatio*(coarse?.72:.8));let perfWarm=0,perfAvg=16.7,perfCool=0,lowTier=false;
+function setLowTier(){if(lowTier)return;lowTier=true;sun.castShadow=false;renderer.shadowMap.enabled=false;scene.traverse(o=>{if(o.isMesh){const ms=Array.isArray(o.material)?o.material:[o.material];for(const m of ms)if(m)m.needsUpdate=true}});perfCool=2.5}
+function adaptQuality(rawMs,frame){perfWarm+=frame;if(perfWarm<2.5)return;perfAvg+=(rawMs-perfAvg)*.045;perfCool-=frame;if(perfCool>0)return;if(perfAvg>24&&pixelRatio>minPixelRatio+.001){pixelRatio=Math.max(minPixelRatio,pixelRatio*.9);renderer.setPixelRatio(pixelRatio);perfCool=1.1}else if(perfAvg>38&&pixelRatio<=minPixelRatio+.001&&!lowTier){setLowTier()}else if(perfAvg<16&&pixelRatio<basePixelRatio&&!lowTier){pixelRatio=Math.min(basePixelRatio,pixelRatio*1.05);renderer.setPixelRatio(pixelRatio);perfCool=2.2}}
+let last=performance.now();function loop(t){const rawMs=Math.min(250,Math.max(0,t-last));last=t;const frame=rawMs/1000;if(frame>0){const steps=Math.min(14,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(rawMs,frame)}renderCamera(frame);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}},get heroCar(){return heroCar},get liteCar(){return liteCar},get wheels(){return {hero:heroWheels,lite:liteWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:sbVel.reduce((m,v)=>Math.max(m,Math.abs(v)),0)}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},topSpeed:TOP_SPEED};
 reset();requestAnimationFrame(loop);setTimeout(loadHeroCar,140);
 </script>
 </body>
