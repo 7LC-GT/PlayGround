@@ -90,7 +90,7 @@ function renderCamera(dt){let target=new THREE.Vector3(car.x,car.y+(camMode===2?
 function renderHud(){const sp=Math.hypot(car.vx,car.vz)*11.52;document.getElementById('speed').textContent=String(Math.min(999,Math.round(sp))).padStart(3,'0');document.getElementById('gear').textContent=sp<2?'N':sp>95?'5':sp>70?'4':sp>45?'3':sp>20?'2':'1';document.getElementById('damageText').textContent=Math.round(damage)+'%';document.getElementById('impactText').textContent=Math.round(impact)+' KN';const fill=document.getElementById('damageFill');fill.style.width=(100-damage)+'%';fill.style.background=damage>65?'#ff4b31':'#ffb000'}
 
 const panel=document.getElementById('panel');document.getElementById('menuBtn').onclick=()=>panel.classList.toggle('open');document.getElementById('resetBtn').onclick=reset;document.getElementById('toggleBlocks').onclick=e=>{blocks=!blocks;e.target.textContent=blocks?'ON':'OFF'};document.getElementById('toggleLight').onclick=e=>{sunset=!sunset;e.target.textContent=sunset?'SUNSET':'DAY';scene.background.set(sunset?0x91afbb:0xbfd9e5);scene.fog.color.set(sunset?0x91afbb:0xbfd9e5);sun.color.set(sunset?0xffe1b0:0xfff4d6);sun.intensity=sunset?3.2:4};
-let last=performance.now();camera.position.set(0,8.5,50);function loop(t){const dt=Math.min(.033,(t-last)/1000);last=t;update(dt);renderCamera(dt);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}reset();requestAnimationFrame(loop);
+let last=performance.now();camera.position.set(0,9,48);camera.lookAt(0,1,30);function loop(t){const dt=Math.min(.033,(t-last)/1000);last=t;update(dt);renderCamera(dt);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}reset();requestAnimationFrame(loop);
 </script>
 </body>
 </html>
