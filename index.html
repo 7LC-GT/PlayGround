@@ -68,8 +68,12 @@ obstacle(-19,-115,22,4,7);obstacle(18,-115,14,5,7);obstacle(-27,-170,9,7,8);obst
 function gantry(z){for(const x of [-43,43]){const p=new THREE.Mesh(new THREE.BoxGeometry(.6,9,.6),mat(0x343b3d,.65,.35));p.position.set(x,4.5,z);p.castShadow=true;world.add(p)}const beam=new THREE.Mesh(new THREE.BoxGeometry(87,.7,.8),mat(0xd0d2c8,.55,.35));beam.position.set(0,9,z);beam.castShadow=true;world.add(beam)}gantry(-280);
 
 // Vehicle proxy
-const carRoot=new THREE.Group();scene.add(carRoot);let proxyLoaded=false;
-new OBJLoader().load('models/r8-lite.obj',obj=>{obj.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;if(o.material){o.material=Array.isArray(o.material)?o.material.map(m=>m.clone().setValues?m.clone():m):o.material.clone();if(o.material.color) o.material.roughness=.32;o.material.metalness=.28}}});obj.scale.setScalar(1.05);obj.rotation.y=Math.PI;obj.position.y=.02;carRoot.add(obj);proxyLoaded=true});
+const carRoot=new THREE.Group();scene.add(carRoot);
+const fallbackBody=new THREE.Mesh(new THREE.BoxGeometry(4.8,1.05,9.2),mat(0x2c66a8,.28,.55));fallbackBody.position.y=1.05;fallbackBody.castShadow=true;fallbackBody.receiveShadow=true;carRoot.add(fallbackBody);
+const fallbackRoof=new THREE.Mesh(new THREE.BoxGeometry(3.7,.8,4.6),mat(0x20272d,.22,.45));fallbackRoof.position.set(0,1.95,-.3);fallbackRoof.castShadow=true;carRoot.add(fallbackRoof);
+for(const x of [-2.15,2.15])for(const z of [-2.8,2.8]){const wheel=new THREE.Mesh(new THREE.CylinderGeometry(.92,.92,.55,16),mat(0x101214,.72,.12));wheel.rotation.z=Math.PI/2;wheel.position.set(x,.92,z);wheel.castShadow=true;carRoot.add(wheel)}
+let proxyLoaded=false;
+new OBJLoader().load('models/r8-lite.obj',obj=>{obj.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;if(o.material){o.material=Array.isArray(o.material)?o.material.map(m=>m.clone().setValues?m.clone():m):o.material.clone();if(o.material.color) o.material.roughness=.32;o.material.metalness=.28}}});obj.scale.setScalar(1.05);obj.rotation.y=Math.PI;obj.position.y=.02;carRoot.add(obj);fallbackBody.visible=false;fallbackRoof.visible=false;carRoot.children.forEach(c=>{if(c.geometry?.type==='CylinderGeometry')c.visible=false});proxyLoaded=true});
 
 function reset(){Object.assign(car,{x:0,z:30,y:0,a:0,vx:0,vz:0,steer:0,yawVel:0,roll:0,pitch:0,vertical:0,dy:0,damaged:false});damage=0;impact=0;shake=0;crashTime=0}
 
@@ -88,12 +92,12 @@ shake*=Math.pow(.86,dt*60);impact*=Math.pow(.91,dt*60);carRoot.position.set(car.
 }
 
 function resize(){const w=innerWidth,h=innerHeight;renderer.setSize(w,h,false);camera.aspect=w/h;camera.updateProjectionMatrix()}addEventListener('resize',resize);resize();
-function renderCamera(dt){let target=new THREE.Vector3(car.x,car.y+(camMode===2?2.2:3.6),car.z);let camPos;if(camMode===0)camPos=new THREE.Vector3(car.x-Math.sin(car.a)*12,car.y+8.5,car.z-Math.cos(car.a)*18);else if(camMode===1)camPos=new THREE.Vector3(car.x-Math.sin(car.a)*28,car.y+13,car.z-Math.cos(car.a)*34);else camPos=new THREE.Vector3(car.x-Math.sin(car.a)*6,car.y+5.2,car.z-Math.cos(car.a)*8);if(camMode===2)camera.position.lerp(camPos,.12);else camera.position.lerp(camPos,.075);camera.lookAt(target);if(shake>0)camera.position.add(new THREE.Vector3((Math.random()-0.5)*shake,(Math.random()-0.5)*shake*.5,0))}
+function renderCamera(dt){let target=new THREE.Vector3(car.x,car.y+(camMode===2?1.8:2.4),car.z-7);let camPos;if(camMode===0)camPos=new THREE.Vector3(car.x-Math.sin(car.a)*11,car.y+7.2,car.z-Math.cos(car.a)*15);else if(camMode===1)camPos=new THREE.Vector3(car.x-Math.sin(car.a)*25,car.y+12,car.z-Math.cos(car.a)*31);else camPos=new THREE.Vector3(car.x-Math.sin(car.a)*5.5,car.y+4.2,car.z-Math.cos(car.a)*7);camera.position.lerp(camPos,camMode===2?.12:.09);camera.lookAt(target);if(shake>0)camera.position.add(new THREE.Vector3((Math.random()-0.5)*shake,(Math.random()-0.5)*shake*.5,0))}
 
 function renderHud(){const sp=Math.hypot(car.vx,car.vz)*11.52;document.getElementById('speed').textContent=String(Math.min(999,Math.round(sp))).padStart(3,'0');document.getElementById('gear').textContent=sp<2?'N':sp>95?'5':sp>70?'4':sp>45?'3':sp>20?'2':'1';document.getElementById('damageText').textContent=Math.round(damage)+'%';document.getElementById('impactText').textContent=Math.round(impact)+' KN';const fill=document.getElementById('damageFill');fill.style.width=(100-damage)+'%';fill.style.background=damage>65?'#ff4b31':'#ffb000'}
 
 const panel=document.getElementById('panel');document.getElementById('menuBtn').onclick=()=>panel.classList.toggle('open');document.getElementById('resetBtn').onclick=reset;document.getElementById('toggleBlocks').onclick=e=>{blocks=!blocks;e.target.textContent=blocks?'ON':'OFF'};document.getElementById('toggleLight').onclick=e=>{sunset=!sunset;e.target.textContent=sunset?'SUNSET':'DAY';scene.background.set(sunset?0x91afbb:0xbfd9e5);scene.fog.color.set(sunset?0x91afbb:0xbfd9e5);sun.color.set(sunset?0xffe1b0:0xfff4d6);sun.intensity=sunset?3.2:4};
-let last=performance.now();camera.position.set(0,9,48);camera.lookAt(0,1,30);function loop(t){const dt=Math.min(.033,(t-last)/1000);last=t;update(dt);renderCamera(dt);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}reset();requestAnimationFrame(loop);
+let last=performance.now();camera.position.set(0,7.2,45);camera.lookAt(0,1.8,23);function loop(t){const dt=Math.min(.033,(t-last)/1000);last=t;update(dt);renderCamera(dt);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}reset();requestAnimationFrame(loop);
 </script>
 </body>
 </html>
