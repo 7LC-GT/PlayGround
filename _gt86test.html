@@ -1,0 +1,17 @@
+<!doctype html><html><body style="margin:0;background:#b8c4cc"><script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+window.__THREE=THREE;const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(1);renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.02;document.body.appendChild(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x8b9aa5);
+scene.add(new THREE.HemisphereLight(0xdce8f2,0x34383b,1.6));const sun=new THREE.DirectionalLight(0xfff4e6,2.4);sun.position.set(-8,12,6);scene.add(sun);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(60,60),new THREE.MeshStandardMaterial({color:0x565e63,roughness:.9}));ground.rotation.x=-Math.PI/2;scene.add(ground);
+const camera=new THREE.PerspectiveCamera(45,innerWidth/innerHeight,.1,200);
+const pm=new THREE.PMREMGenerator(renderer);scene.environment=pm.fromScene(new THREE.Scene(),0,0.1,100).texture;
+let car=null;
+new GLTFLoader().load('models/gt86.glb',g=>{car=g.scene;scene.add(car);car.traverse(o=>{if(o.isMesh){o.castShadow=o.receiveShadow=true;}});window.__car=car;window.__loaded=true;
+ car.traverse(o=>{const b=new THREE.Box3().setFromObject(o);console.log('OBJ',o.type,o.name,o.parent?.name,o.isMesh?o.material?.name:'');});
+});
+window.__view=(p,t)=>{camera.position.set(...p);camera.lookAt(...t);renderer.render(scene,camera)};
+function loop(){if(car){update();renderer.render(scene,camera)}requestAnimationFrame(loop)}let up=true;function update(){if(window.__pending){window.__pending();window.__pending=null}}loop();
+</script></body></html>
