@@ -1298,7 +1298,7 @@ function renderHud(){
  if(aTxt!==hudLast.airbag){hudEls.airbagText.textContent=aTxt;hudEls.airbagText.style.color=airbagsFired?'#e15a43':'';hudLast.airbag=aTxt}
 }
 
-// Synthesised V10 engine audio (Web Audio, unlocked on first user gesture)
+// Synthesised engine audio (Web Audio, unlocked on first user gesture): cross-plane V10 for the R8, unequal-length boxer four burble for the GT86
 let audioCtx=null,audioMaster=null,engineNodes=null,engineRpm=950,audioOn=true,lastGear=0,shiftCut=0;
 function unlockAudio(){
  if(!audioOn)return;
@@ -1352,24 +1352,31 @@ function updateEngineAudio(dt){
   rpmTarget=1050+frac*7250+(throttle?Math.max(0,1-frac)*1900+400:0);
   if(sp<1.5&&throttle)rpmTarget=3200;
  }
- if(gear>lastGear+0.5&&gear>0)shiftCut=.14;
+ const gt=vehicleMode==='gt86';
+ if(gear>lastGear+0.5&&gear>0)shiftCut=gt?.10:.14;
  lastGear=gear;shiftCut=Math.max(0,shiftCut-dt);
  engineRpm+=(rpmTarget-engineRpm)*(1-Math.exp(-dt*(rpmTarget>engineRpm?10:6.5)));
  if(shiftCut>0)engineRpm*=.94;
- const f=Math.max(40,engineRpm/60*5),t=audioCtx.currentTime,n=engineNodes;
+ // Firing frequency is 5 pulses/rev for a V10, 2 pulses/rev for a flat-four; the GT86 pushes the half-order burble and low end.
+ const f=Math.max(40,engineRpm/60*(gt?2:5)),t=audioCtx.currentTime,n=engineNodes;
  n.osc1.frequency.setTargetAtTime(f,t,.02);
  n.osc2.frequency.setTargetAtTime(f*.5,t,.02);
  n.osc3.frequency.setTargetAtTime(f*2.004,t,.02);
  n.osc4.frequency.setTargetAtTime(f*.25,t,.02);
- n.osc2.detune.setTargetAtTime(-18+engineRpm*.002,t,.05);
- n.osc3.detune.setTargetAtTime(12,t,.05);
+ n.osc2.detune.setTargetAtTime((gt?-26:-18)+engineRpm*(gt?.004:.002),t,.05);
+ n.osc3.detune.setTargetAtTime(gt?7:12,t,.05);
+ n.g1.gain.setTargetAtTime(gt?.58:.5,t,.06);
+ n.g2.gain.setTargetAtTime((gt?.52:.32)*(gt?1+.1*Math.sin(t*12+engineRpm*.0017):1),t,.06);
+ n.g3.gain.setTargetAtTime(gt?.1:.18,t,.06);
+ n.g4.gain.setTargetAtTime(gt?.17:.34,t,.06);
  const load=throttle?1:reverse?.55:brake?.15:.28,cut=shiftCut>0?.45:1;
- const vol=(.055+.14*load*(.35+.65*Math.min(1,engineRpm/8000)))*cut;
+ const vol=(.055+.14*load*(.35+.65*Math.min(1,engineRpm/8000)))*cut*(gt?1.04:1);
  n.engineGain.gain.setTargetAtTime(vol,t,.035);
- n.lp.frequency.setTargetAtTime(320+engineRpm*.62+load*engineRpm*.38+(throttle?900:0),t,.04);
- n.noiseGain.gain.setTargetAtTime((.006+.05*load)*Math.min(1,engineRpm/7000)*(throttle?1.8:.5)*cut,t,.05);
- n.nFilter.frequency.setTargetAtTime(260+engineRpm*.5+f*2.2,t,.05);
- n.body.frequency.setTargetAtTime(Math.min(520,f*1.4),t,.05);
+ n.lp.frequency.setTargetAtTime(gt?240+engineRpm*.48+load*engineRpm*.3+(throttle?650:0):320+engineRpm*.62+load*engineRpm*.38+(throttle?900:0),t,.04);
+ n.noiseGain.gain.setTargetAtTime((.006+.05*load)*Math.min(1,engineRpm/7000)*(throttle?1.8:.5)*cut*(gt?.85:1),t,.05);
+ n.nFilter.frequency.setTargetAtTime(gt?190+engineRpm*.42+f*2.7:260+engineRpm*.5+f*2.2,t,.05);
+ n.body.frequency.setTargetAtTime(gt?Math.min(190,110+f*2.2):Math.min(520,f*1.4),t,.05);
+ n.body.gain.setTargetAtTime(gt?7.5:5,t,.08);
 }
 const panel=document.getElementById('panel');document.getElementById('menuBtn').onclick=()=>panel.classList.toggle('open');document.getElementById('resetBtn').onclick=reset;document.getElementById('toggleBlocks').onclick=e=>{blocks=!blocks;e.target.textContent=blocks?'ON':'OFF'};document.getElementById('toggleLight').onclick=e=>{sunset=!sunset;e.target.textContent=sunset?'DUSK':'DAY';applyTimeOfDay(sunset)};document.getElementById('cyclePaint').onclick=()=>setPaint(paintIndex+1);document.getElementById('toggleAudio').onclick=()=>setAudioEnabled(!audioOn);document.getElementById('toggleCar').onclick=()=>setVehicleMode(vehicleMode==='gt86'?'r8':'gt86');
 const basePixelRatio=pixelRatio,minPixelRatio=Math.max(1,basePixelRatio*(coarse?.72:.8));let perfWarm=0,perfAvg=16.7,perfCool=0,lowTier=false;
