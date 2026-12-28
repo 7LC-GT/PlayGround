@@ -91,4 +91,12 @@
 - Deterministic 60 Hz drive test (full throttle 3 s, then 0.9 s right lock): with traction control ON the car held 2.8° slip angle and 0.42 rad/s yaw rate; with it OFF, rear lateral grip drops and yaw authority rises, producing a 20.5° slip angle (7.3× more slide) and 0.87 rad/s yaw rate (2.05×), so the rear steps out into a controllable drift. Browser test reported zero page/console errors.
 
 ## Pending: Hatch Concept 2016
-- The Hatch Concept 2016 asset archives (`_HatchConcept2016_OBJ.rar` and `_HatchConcept2016_TEXTURES.rar`) are not present in the repository, `/tmp/opencode/uploads`, or the recovered filesystem scan. The Hatch paint/tuning entries are scaffolded, but the vehicle is not selectable until the archives are re-uploaded and converted/integrated (model, wheels, glass panes, damage/deformation target, reset/repair, paint).
+- The Hatch Concept 2016 asset archives (`_HatchConcept2016_OBJ.rar` and `_HatchConcept2016_TEXTURES.rar`) are not present in the repository, `/tmp/opencode/uploads`, git history, or the recovered filesystem scan. The earlier omgithub attachment URLs for both archives now return HTTP 404, and no converted `models/hatch*.glb` exists in any commit or blob.
+- The Hatch paint/tuning entries are scaffolded (`hatch` in paint/tuning state with VERDE default), but the vehicle remains intentionally non-selectable until the archives are re-uploaded and converted/integrated (wheels, glass panes, deformation target, reset/repair, paint, upgrades).
+- Final resumed-session smoke test: page loads with zero console/page errors, Vehicle cycles R8 → GT86 → SPORT → R8, paint cycles per vehicle, Traction control toggles ON → OFF, and persisted customization state still reports the scaffolded `hatch` entry.
+
+### To finish once assets are provided
+1. Re-upload `_HatchConcept2016_OBJ.rar` and `_HatchConcept2016_TEXTURES.rar` (or a converted `hatch.glb`).
+2. Convert the OBJ/MTL/textures to a compact `models/hatch.glb` with body, wheels, glass, and interior nodes.
+3. Wire the Hatch into the vehicle cycle, wheel pivots/detachment rig, glass pane extraction/shatter, soft-body deformation target, paint material registration, upgrade effects, repair, and reset.
+4. Verify the same drive/crash/explosion/paint/upgrade matrix used for R8, GT86, and SPORT in-browser.
