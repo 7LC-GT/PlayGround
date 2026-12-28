@@ -1710,7 +1710,7 @@ function reset(){
  obstacles.forEach(o=>{o.hit=0;o.cool=0;o.deform=0;o.group.position.set(o.x,0,o.z);o.group.rotation.set(0,0,0);o.box.scale.set(1,1,1)});
  for(const m of debris)world.remove(m);debris.length=0;
  document.getElementById('crashAlert').classList.remove('show');document.getElementById('wheelAlert').classList.remove('show');
- lookYaw=0;lookPitch=0;lookIdle=0;camera.position.set(0,2.4+4.8*(.85+.15*frameScale),30+15*frameScale);camera.lookAt(0,1.8,23);
+ lookYaw=0;lookPitch=0;lookIdle=0;camera.position.set(3.5*(frameScale>1.2?.42:1),12*(.85+.15*frameScale),30+31*frameScale);camera.lookAt(0,2.4,23);
 }
 
 function wallBounds(a=car.a){const c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a)),ex=c*CAR_HALF_W+s*CAR_HALF_L,ez=s*CAR_HALF_W+c*CAR_HALF_L;return{xMin:WALL_LEFT+WALL_TH+ex,xMax:WALL_RIGHT-WALL_TH-ex,zMin:WALL_BOTTOM+WALL_TH+ez,zMax:WALL_TOP-WALL_TH-ez,ex,ez}}
@@ -1834,7 +1834,7 @@ function renderCamera(dt){
  const look=(camMode===2?11:7)*(1+speedNorm*.5),fx=-Math.sin(car.a),fz=-Math.cos(car.a),rx=Math.cos(car.a),rz=-Math.sin(car.a);
  const focusH=camMode===2?2.0:2.4,focusY=car.y+focusH;
  _camTarget.set(car.x+fx*look*Math.cos(lookYaw),focusY,car.z+fz*look*Math.cos(lookYaw));
- const heightBase=camMode===0?7.2:camMode===1?12:5.0,backBase=camMode===0?15:camMode===1?31:9.2,offBase=camMode===0?5.2:camMode===1?3.5:0;
+ const heightBase=camMode===0?12:camMode===1?7.2:5.0,backBase=camMode===0?31:camMode===1?15:9.2,offBase=camMode===0?3.5:camMode===1?5.2:0;
  const back=backBase*frameScale*(1+speedNorm*.1),off=offBase*(frameScale>1.2?.42:1),baseH=heightBase*(.85+.15*frameScale)*(1+speedNorm*.05);
  const baseAz=Math.atan2(off,back),az=baseAz+lookYaw,horiz=Math.hypot(back,off),radius=Math.hypot(horiz,baseH-focusH),baseElev=Math.atan2(baseH-focusH,horiz);
  const elev=Math.max(-.06,Math.min(.8,baseElev+lookPitch*.78)),dist=radius*Math.cos(elev),rise=radius*Math.sin(elev);
