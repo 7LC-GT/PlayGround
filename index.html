@@ -80,8 +80,8 @@ kbd{border:1px solid rgba(255,255,255,.2);border-radius:3px;padding:2px 6px;marg
   <div class="speed"><div class="number" id="speed">000</div><div class="unit">KM/H</div><div class="gear">GEAR <span id="gear">N</span></div></div>
  </div>
  <div class="stats"><div class="statline"><span>VEHICLE DAMAGE</span><b id="damageText">0%</b></div><div class="bar"><i id="damageFill"></i></div><div class="statline engine-line"><span>ENGINE</span><b id="engineText">100%</b></div><div class="statline"><span>IMPACT FORCE</span><b id="impactText">0 KN</b></div><div class="statline"><span>WHEELS</span><b id="wheelText">4 / 4</b></div><div class="statline"><span>AIRBAG</span><b id="airbagText">ARMED</b></div></div>
- <div id="lookHint">DRAG TO LOOK AROUND</div>
- <div id="controlsHint"><kbd>WASD</kbd><kbd>ARROWS</kbd> DRIVE<span class="sep">·</span><kbd>SPACE</kbd> BRAKE<span class="sep">·</span><kbd>DRAG</kbd><kbd>Q</kbd><kbd>E</kbd> LOOK<span class="sep">·</span><kbd>C</kbd> CAMERA<span class="sep">·</span><kbd>R</kbd> RESET</div>
+ <div id="lookHint">DRAG TO LOOK · PINCH TO ZOOM</div>
+ <div id="controlsHint"><kbd>WASD</kbd><kbd>ARROWS</kbd> DRIVE<span class="sep">·</span><kbd>SPACE</kbd> BRAKE<span class="sep">·</span><kbd>DRAG</kbd><kbd>Q</kbd><kbd>E</kbd> LOOK<span class="sep">·</span><kbd>WHEEL</kbd> ZOOM<span class="sep">·</span><kbd>C</kbd> CAMERA<span class="sep">·</span><kbd>R</kbd> RESET</div>
  <button id="menuBtn" aria-label="Test settings">⚙</button>
  <div id="panel"><div class="panel-title">TEST SETTINGS</div><div class="panel-row"><span>Vehicle</span><button id="toggleCar">R8 V10</button></div><div class="panel-row"><span>Crash obstacles</span><button id="toggleBlocks">ON</button></div><div class="panel-row"><span>Traction control</span><button id="toggleTraction">ON</button></div><div class="panel-row"><span>Lighting</span><button id="toggleLight">DAY</button></div><div class="panel-row"><span>Engine audio</span><button id="toggleAudio">ON</button></div><div class="panel-row" id="paintRow"><span>Vehicle paint</span><button id="cyclePaint">COBALT</button></div><div class="panel-row"><span>Engine tune</span><button id="upgradeEngine">STOCK</button></div><div class="panel-row"><span>Handling</span><button id="upgradeHandling">STOCK</button></div><div class="panel-row"><span>Brakes</span><button id="upgradeBrakes">STOCK</button></div><div class="panel-row"><span>Repair vehicle</span><button id="repairBtn">REPAIR</button></div><div class="panel-row"><span>Reset vehicle</span><button id="resetBtn">RESET</button></div></div>
  <div id="touch"><div class="touch-cluster"><button class="touchbtn" data-key="ArrowLeft">◀</button><button class="touchbtn" data-key="ArrowRight">▶</button></div><div class="touch-cluster"><button class="touchbtn action" data-key="ArrowDown">REV</button><button class="touchbtn action" data-key="Space">BRK</button><button class="touchbtn primary" data-key="ArrowUp">▲</button></div></div>
@@ -145,18 +145,24 @@ const TOP_SPEED=48,ACCEL=16,REV_SPEED=10.5,REV_ACCEL=7.5,BRAKE_RATE=28,SPEED_KMH
 // Shared drivable-map bounds: proving ground (west), city district (centre) and Summit Motorway (east).
 const WALL_LEFT=-44,WALL_RIGHT=478,WALL_TOP=78,WALL_BOTTOM=-4048,WALL_TH=.7,CAR_HALF_W=2.2,CAR_HALF_L=4.45;
 const motorway={name:'Summit Motorway 🛣️',centerX:400,xMin:356,xMax:444,zMin:-4038,zMax:74,zMid:-1982,length:4112,lanes:6,lamps:0,gantries:0};
-let lookYaw=0,lookPitch=0,lookPointer=null,lookLastX=0,lookLastY=0,lookIdle=0;
+let lookYaw=0,lookPitch=0,lookPointer=null,lookLastX=0,lookLastY=0,lookIdle=0,camZoom=1,lookPinchDist=0,lookPinchZoom=1;
 const car={x:0,z:30,y:0,a:0,vx:0,vz:0,vy:0,steer:0,yawVel:0,roll:0,pitch:0,grounded:true,onRamp:false,damaged:false};
 const keys={},touch={};const down=k=>keys[k]||touch[k];
-addEventListener('keydown',e=>{keys[e.code]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();if(e.code==='KeyC'){camMode=(camMode+1)%3;lookYaw=0;lookPitch=0;lookIdle=0}if(e.code==='KeyR')reset();if(e.code==='Enter'||e.code==='KeyI'){e.preventDefault();restartEngine()}if(e.code==='Escape')panel.classList.remove('open')});addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('keydown',e=>{keys[e.code]=true;if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();if(e.code==='KeyC'){camMode=(camMode+1)%3;lookYaw=0;lookPitch=0;lookIdle=0}if(e.code==='Equal'||e.code==='NumpadAdd'){e.preventDefault();camZoom=clampCamZoom(camZoom*.88)}if(e.code==='Minus'||e.code==='NumpadSubtract'){e.preventDefault();camZoom=clampCamZoom(camZoom/.88)}if(e.code==='KeyR')reset();if(e.code==='Enter'||e.code==='KeyI'){e.preventDefault();restartEngine()}if(e.code==='Escape')panel.classList.remove('open')});addEventListener('keyup',e=>keys[e.code]=false);
 document.querySelectorAll('.touchbtn').forEach(b=>{const k=b.dataset.key;const on=e=>{e.preventDefault();touch[k]=true};const off=e=>{e.preventDefault();touch[k]=false};b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);b.addEventListener('pointercancel',off);b.addEventListener('pointerleave',off)});
 // Free-look: drag the scene (mouse or touch) or hold Q/E to orbit around the car; eases back behind the car on release.
+// Zoom: mouse wheel / trackpad scroll / + - keys, or pinch with two fingers on touch; the camera dollies around the car.
+const CAM_ZOOM_MIN=.45,CAM_ZOOM_MAX=2.2;
+function clampCamZoom(v){return Math.max(CAM_ZOOM_MIN,Math.min(CAM_ZOOM_MAX,v))}
 const lookCanvas=renderer.domElement;
 function hideLookHint(){const h=document.getElementById('lookHint');if(h)h.classList.add('hide')}
-lookCanvas.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button!==0)return;lookPointer=e.pointerId;lookLastX=e.clientX;lookLastY=e.clientY;lookIdle=0;try{lookCanvas.setPointerCapture(e.pointerId)}catch(err){}hideLookHint();e.preventDefault()});
-lookCanvas.addEventListener('pointermove',e=>{if(e.pointerId!==lookPointer)return;const dx=e.clientX-lookLastX,dy=e.clientY-lookLastY;lookLastX=e.clientX;lookLastY=e.clientY;const s=e.pointerType==='touch'?.0072:.0052;lookYaw=Math.max(-Math.PI,Math.min(Math.PI,lookYaw-dx*s));lookPitch=Math.max(-.3,Math.min(.62,lookPitch+dy*s*.42));lookIdle=0;e.preventDefault()});
-function endLook(e){if(e.pointerId!==lookPointer)return;lookPointer=null;lookIdle=0;try{lookCanvas.releasePointerCapture(e.pointerId)}catch(err){}}
-lookCanvas.addEventListener('pointerup',endLook);lookCanvas.addEventListener('pointercancel',endLook);lookCanvas.addEventListener('lostpointercapture',e=>{if(e.pointerId===lookPointer){lookPointer=null;lookIdle=0}});
+const lookPointers=new Map();
+function lookPointerSpan(){const p=[...lookPointers.values()];return p.length<2?0:Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y)}
+lookCanvas.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse'&&e.button!==0)return;lookPointers.set(e.pointerId,{x:e.clientX,y:e.clientY});try{lookCanvas.setPointerCapture(e.pointerId)}catch(err){}if(lookPointers.size>=2){lookPinchDist=lookPointerSpan();lookPinchZoom=camZoom;lookPointer=null;lookIdle=0;hideLookHint();e.preventDefault();return}lookPointer=e.pointerId;lookLastX=e.clientX;lookLastY=e.clientY;lookIdle=0;hideLookHint();e.preventDefault()});
+lookCanvas.addEventListener('pointermove',e=>{const pt=lookPointers.get(e.pointerId);if(!pt)return;pt.x=e.clientX;pt.y=e.clientY;if(lookPointers.size>=2){const span=lookPointerSpan();if(span>4&&lookPinchDist>4){camZoom=clampCamZoom(lookPinchZoom*(lookPinchDist/span));lookIdle=0}e.preventDefault();return}if(e.pointerId!==lookPointer)return;const dx=e.clientX-lookLastX,dy=e.clientY-lookLastY;lookLastX=e.clientX;lookLastY=e.clientY;const s=e.pointerType==='touch'?.0072:.0052;lookYaw=Math.max(-Math.PI,Math.min(Math.PI,lookYaw-dx*s));lookPitch=Math.max(-.3,Math.min(.62,lookPitch+dy*s*.42));lookIdle=0;e.preventDefault()});
+function endLook(e){if(!lookPointers.has(e.pointerId))return;lookPointers.delete(e.pointerId);try{lookCanvas.releasePointerCapture(e.pointerId)}catch(err){}if(lookPointers.size===1){const [id,p]=lookPointers.entries().next().value;lookPointer=id;lookLastX=p.x;lookLastY=p.y;lookPinchDist=0;lookIdle=0}else if(lookPointers.size===0){lookPointer=null;lookPinchDist=0;lookIdle=0}else{lookPinchDist=lookPointerSpan();lookPinchZoom=camZoom}}
+lookCanvas.addEventListener('pointerup',endLook);lookCanvas.addEventListener('pointercancel',endLook);lookCanvas.addEventListener('lostpointercapture',endLook);
+lookCanvas.addEventListener('wheel',e=>{e.preventDefault();const u=e.deltaMode===1?16:e.deltaMode===2?400:1;camZoom=clampCamZoom(camZoom*Math.exp(e.deltaY*u*.0012));hideLookHint()},{passive:false});
 setTimeout(hideLookHint,9000);
 
 function mat(c,rough=.7,metal=.1){return new THREE.MeshStandardMaterial({color:c,roughness:rough,metalness:metal})}
@@ -1323,7 +1329,7 @@ const SB_X0=-2.25,SB_X1=2.25,SB_Y0=.2,SB_Y1=2.6,SB_Z0=-4.8,SB_Z1=4.8;
 const SB_NX=6,SB_NY=4,SB_NZ=12,SB_N=(SB_NX+1)*(SB_NY+1)*(SB_NZ+1);
 const SB_DX=(SB_X1-SB_X0)/SB_NX,SB_DY=(SB_Y1-SB_Y0)/SB_NY,SB_DZ=(SB_Z1-SB_Z0)/SB_NZ;
 const SB_SZ=SB_NX+1,SB_SY=(SB_NX+1)*(SB_NZ+1);
-const SB_YIELD=.05,SB_ELASTIC_MAX=.9,SB_PLASTIC_MAX=1.7;
+const SB_YIELD=.05,SB_ELASTIC_MAX=.9,SB_PLASTIC_MAX=2.65;
 const sbRest=new Float32Array(SB_N*3),sbPlastic=new Float32Array(SB_N*3),sbElastic=new Float32Array(SB_N*3),sbVel=new Float32Array(SB_N*3),sbForce=new Float32Array(SB_N*3);
 const SB_IDX=(ix,iy,iz)=>ix+SB_SZ*(iz+(SB_NZ+1)*iy);
 for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){const o=SB_IDX(ix,iy,iz)*3;sbRest[o]=SB_X0+ix*SB_DX;sbRest[o+1]=SB_Y0+iy*SB_DY;sbRest[o+2]=SB_Z0+iz*SB_DZ}
@@ -1409,7 +1415,7 @@ function resetSoftBodyState(){
 function softImpact(nx,nz,sev,lat=0){
  const sevKmh=sev*SPEED_KMH;if(sevKmh<5.5)return;
  const ca=Math.cos(car.a),sa=Math.sin(car.a),lnx=nx*ca-nz*sa,lnz=nx*sa+nz*ca;
- const e=Math.max(0,sev-.45),crush=Math.min(1.52,.058*Math.pow(e,1.28));
+ const e=Math.max(0,sev-.45),base=Math.max(0,.058*Math.pow(e,1.28)),crush=Math.min(2.25,base<=1.65?base:1.65+(base-1.65)*.16);
  if(crush<.012)return;
  // Contact patch on the car surface facing the obstacle: support point of the footprint along -normal.
  const hw=2.08,hl=4.4,tx=Math.abs(lnx)>1e-4?hw/Math.abs(lnx):1e9,tz=Math.abs(lnz)>1e-4?hl/Math.abs(lnz):1e9,t=Math.min(tx,tz);
@@ -1423,17 +1429,22 @@ function softImpact(nx,nz,sev,lat=0){
   const core=ws[n]/maxW;if(core<.011)continue;
   const o=n*3,rx=sbRest[o],ry=sbRest[o+1],rz=sbRest[o+2],h1=sbHash(n,sbSeed),h2=sbHash(n+57,sbSeed),h3=sbHash(n+131,sbSeed);
   const dx=rx-px,dy=(ry-py)*.85,dz=rz-pz,r=Math.sqrt(dx*dx/sigX2+dy*dy/sigY2+dz*dz/sigZ2);
-  // Deep contact core + a raised crumple rim, with accordion ridges running through both.
-  const rim=Math.exp(-Math.pow((r-1.12)/.44,2)),s=dx*txl+dz*tzl,wave=.5+.5*Math.sin(s*4.8+(ry-1.45)*2.1+h3*2.4+sbSeed*.13);
-  const amp=crush*(core*(.78+.36*h1)+rim*(.13+.17*wave)+core*wave*.15);
+  // Deep contact core + a raised crumple rim, with accordion ridges and panel creases running through both.
+  const rim=Math.exp(-Math.pow((r-1.12)/.44,2)),s=dx*txl+dz*tzl,q=Math.max(0,dx*lnx+dz*lnz);
+  const wave=.5+.5*Math.sin(s*4.8+(ry-1.45)*2.1+h3*2.4+sbSeed*.13);
+  const crease=Math.max(.55,1+.24*Math.sin(q*5.6-s*.85+(ry-1.1)*1.7+h2*2.8+sbSeed*.21)+.12*(h1-.5));
+  const amp=crush*(core*(.76+.38*h1)+rim*(.13+.17*wave)+core*wave*.15)*crease;
   // 80% of the crush is permanent set, 20% rides the elastic lattice so panels spring back and wobble.
   sbPlastic[o]+=lnx*amp*.8;sbPlastic[o+2]+=lnz*amp*.8;
   sbElastic[o]+=lnx*amp*.2;sbElastic[o+2]+=lnz*amp*.2;
-  // Struck sheet bulges outward around the contact patch; a little chaotic shear breaks symmetry.
-  const rad=Math.hypot(s,dy)||1,bulge=crush*rim*(.15+.14*h2),shear=(h2-.5)*.17*amp;
+  // Struck sheet bulges outward around the contact patch; sharper chaotic shear breaks symmetry like buckled metal.
+  const rad=Math.hypot(s,dy)||1,bulge=crush*rim*(.19+.17*h2),shear=(h2-.5)*.22*amp;
   sbPlastic[o]+=txl*(s/rad)*bulge+txl*shear;sbPlastic[o+2]+=tzl*(s/rad)*bulge+tzl*shear;sbPlastic[o+1]+=(dy/rad)*bulge*.85;
   const top=Math.max(0,Math.min(1,(ry-1.25)/1.35));
-  sbPlastic[o+1]+=amp*(top*(.22+.24*h3)+(h3-.5)*.09);
+  // Bonnet/boot folds lift into local ridges instead of one smooth arch at high closing speeds.
+  const hood=Math.max(0,Math.min(1,(ry-.72)/.95))*Math.exp(-Math.pow((q-1.7)/1.25,2));
+  const buckle=Math.pow(Math.max(0,Math.sin(q*3.4+s*1.1+h1*1.6+sbSeed*.17)),1.4);
+  sbPlastic[o+1]+=amp*(top*(.2+.22*h3)+(h3-.5)*.08)+crush*hood*buckle*(.22+.2*h2);
   // Shockwave kick: the elastic cage receives the impulse and rings outward from the contact patch.
   const vk=imp*(core*(.75+.5*h2)+rim*.22);sbVel[o]+=lnx*vk;sbVel[o+2]+=lnz*vk;sbVel[o+1]+=core*top*.4*vk;
  }
@@ -1710,7 +1721,9 @@ function reset(){
  obstacles.forEach(o=>{o.hit=0;o.cool=0;o.deform=0;o.group.position.set(o.x,0,o.z);o.group.rotation.set(0,0,0);o.box.scale.set(1,1,1)});
  for(const m of debris)world.remove(m);debris.length=0;
  document.getElementById('crashAlert').classList.remove('show');document.getElementById('wheelAlert').classList.remove('show');
- lookYaw=0;lookPitch=0;lookIdle=0;camera.position.set(3.5*(frameScale>1.2?.42:1),12*(.85+.15*frameScale),30+31*frameScale);camera.lookAt(0,2.4,23);
+ lookYaw=0;lookPitch=0;lookIdle=0;
+ const z=camZoom,ff=frameScale>1.2?.42:1,snapH=camMode===2?5:camMode===1?7.2:12,snapB=camMode===2?9.2:camMode===1?15:31,snapO=camMode===2?0:camMode===1?5.2:3.5,snapF=camMode===2?2:2.4,snapL=camMode===2?11:7;
+ camera.position.set(snapO*ff*z,snapF+(snapH*(.85+.15*frameScale)-snapF)*z,30+snapB*frameScale*z);camera.lookAt(0,snapF,30-snapL);
 }
 
 function wallBounds(a=car.a){const c=Math.abs(Math.cos(a)),s=Math.abs(Math.sin(a)),ex=c*CAR_HALF_W+s*CAR_HALF_L,ez=s*CAR_HALF_W+c*CAR_HALF_L;return{xMin:WALL_LEFT+WALL_TH+ex,xMax:WALL_RIGHT-WALL_TH-ex,zMin:WALL_BOTTOM+WALL_TH+ez,zMax:WALL_TOP-WALL_TH-ez,ex,ez}}
@@ -1732,7 +1745,7 @@ function collide(nx,nz,ox,oz,o,cooldown=0,relVn=null){
  if(softSevKmh>14)spawnDebris(cx,cy,cz,Math.max(3,Math.min(13,Math.round(softSevKmh/15))));
  impact=Math.max(29*sev,29*softSev);shake=Math.max(shake,Math.min(.95,vImpact*.036+sevKmh*.002));
  if(softSevKmh>5){
-  const add=Math.min(55,Math.max(2.2,Math.pow(softSevKmh/100,1.25)*32)*(side?1.08:1));
+  const add=Math.min(100,Math.max(2.2,Math.pow(softSevKmh/100,1.25)*32)*(side?1.08:1));
   if(add>.3){damage=Math.min(100,damage+add);car.damaged=true;crashTime=.55;const alert=document.getElementById('crashAlert');alert.classList.remove('show');void alert.offsetWidth;alert.classList.add('show')}
  }
  applyEngineImpact(sevKmh,lnx,lnz);
@@ -1835,7 +1848,7 @@ function renderCamera(dt){
  const focusH=camMode===2?2.0:2.4,focusY=car.y+focusH;
  _camTarget.set(car.x+fx*look*Math.cos(lookYaw),focusY,car.z+fz*look*Math.cos(lookYaw));
  const heightBase=camMode===0?12:camMode===1?7.2:5.0,backBase=camMode===0?31:camMode===1?15:9.2,offBase=camMode===0?3.5:camMode===1?5.2:0;
- const back=backBase*frameScale*(1+speedNorm*.1),off=offBase*(frameScale>1.2?.42:1),baseH=heightBase*(.85+.15*frameScale)*(1+speedNorm*.05);
+ const z=camZoom,back=backBase*frameScale*(1+speedNorm*.1)*z,off=offBase*(frameScale>1.2?.42:1)*z,baseH=focusH+(heightBase*(.85+.15*frameScale)*(1+speedNorm*.05)-focusH)*z;
  const baseAz=Math.atan2(off,back),az=baseAz+lookYaw,horiz=Math.hypot(back,off),radius=Math.hypot(horiz,baseH-focusH),baseElev=Math.atan2(baseH-focusH,horiz);
  const elev=Math.max(-.06,Math.min(.8,baseElev+lookPitch*.78)),dist=radius*Math.cos(elev),rise=radius*Math.sin(elev);
  const hx=-fx*Math.cos(az)+rx*Math.sin(az),hz=-fz*Math.cos(az)+rz*Math.sin(az);
@@ -2295,8 +2308,10 @@ const panel=document.getElementById('panel');document.getElementById('menuBtn').
 const basePixelRatio=pixelRatio,minPixelRatio=Math.max(1,basePixelRatio*(coarse?.72:.8));let perfWarm=0,perfAvg=16.7,perfCool=0,lowTier=false;
 function setLowTier(){if(lowTier)return;lowTier=true;sun.castShadow=false;renderer.shadowMap.enabled=false;scene.traverse(o=>{if(o.isMesh){const ms=Array.isArray(o.material)?o.material:[o.material];for(const m of ms)if(m)m.needsUpdate=true}});perfCool=2.5}
 function adaptQuality(rawMs,frame){perfWarm+=frame;if(perfWarm<2.5)return;perfAvg+=(rawMs-perfAvg)*.045;perfCool-=frame;if(perfCool>0)return;if(perfAvg>24&&pixelRatio>minPixelRatio+.001){pixelRatio=Math.max(minPixelRatio,pixelRatio*.9);renderer.setPixelRatio(pixelRatio);perfCool=1.1}else if(perfAvg>38&&pixelRatio<=minPixelRatio+.001&&!lowTier){setLowTier()}else if(perfAvg<16&&pixelRatio<basePixelRatio&&!lowTier){pixelRatio=Math.min(basePixelRatio,pixelRatio*1.05);renderer.setPixelRatio(pixelRatio);perfCool=2.2}}
-let last=performance.now();function loop(t){const rawMs=Math.min(500,Math.max(0,t-last));last=t;const frame=rawMs/1000;if(frame>0){const steps=Math.min(28,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(rawMs,frame)}renderCamera(frame);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}},get heroCar(){return heroCar},get liteCar(){return liteCar},get gt86Car(){return gt86Car},get sportCar(){return sportCar},get hatchCar(){return hatchCar},get vehicleMode(){return vehicleMode},setVehicleMode,get wheels(){return {hero:heroWheels,lite:liteWheels,gt86:gt86Wheels,sport:sportWheels,hatch:hatchWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:sbVel.reduce((m,v)=>Math.max(m,Math.abs(v)),0)}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},motorway,get mapBounds(){return {left:WALL_LEFT,right:WALL_RIGHT,top:WALL_TOP,bottom:WALL_BOTTOM}},get wheelState(){return {detached:wheelDetached.slice(),events:wheelDetachEvents,lastCorner:lastDetachCorner,clunks:clunkCount,drop:wheelDrop,pitch:wheelPitch,roll:wheelRoll,sparks:sparkAlive,sparksSpawned,alive:detachedWheels.length,detachedWheels:detachedWheels.map(d=>({corner:d.corner,settled:d.settled,age:+d.age.toFixed(3),x:+d.steer.position.x.toFixed(3),y:+d.steer.position.y.toFixed(3),z:+d.steer.position.z.toFixed(3),v:+d.vel.length().toFixed(3),visible:d.steer.visible,parentIsWorld:d.steer.parent===world,radius:d.radius})),hubVisible:brakeHubs.map(h=>h.visible),alert:document.getElementById('wheelAlert').classList.contains('show'),alertText:document.getElementById('wheelAlert').textContent,hudWheels:document.getElementById('wheelText').textContent}},forceDetach(corner=0){detachSequence++;return detachWheel(corner)},get occupants(){return {airbagsFired,airbagDeployCount,airbagTimer,bagsVisible:airbagBags.map(g=>g.visible),bagScale:airbagBags.map(g=>+g.scale.x.toFixed(3)),dummyRotation:+dummyGroup.rotation.x.toFixed(3),dummyVisible:dummyGroup.visible,dummyParent:dummyGroup.parent===carRoot,dummyParentIsWorld:dummyGroup.parent===world,dummyParts:dummyMeshCount,dummyGroups:dummyGroup.children.length,dummyMeshes:dummyMeshCount,dummyMode,dummyEjected,dummySettled,dummyEjectCount,dummySettledAt,dummyPos:dummyGroup.position.toArray().map(v=>+v.toFixed(2)),dummyTorsoX:+dummyTorso.rotation.x.toFixed(3),dummyHeadX:+dummyHead.rotation.x.toFixed(3),dummyHome:dummyHomePos.toArray(),interiorDetail:interiorDetailGroup.visible,hudAirbag:document.getElementById('airbagText').textContent}},testDummyCrash(kmh=150,vx=20,vz=0,nx=1,nz=0){dummyCrash(kmh,vx,vz,nx,nz,nx*0.3,nz*0.3);return {mode:dummyMode,ejected:dummyEjected}},topSpeed:TOP_SPEED};
+let last=performance.now();function loop(t){const rawMs=Math.min(500,Math.max(0,t-last));last=t;const frame=rawMs/1000;if(frame>0){const steps=Math.min(28,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(rawMs,frame)}renderCamera(frame);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}},get heroCar(){return heroCar},get liteCar(){return liteCar},get gt86Car(){return gt86Car},get sportCar(){return sportCar},get hatchCar(){return hatchCar},get vehicleMode(){return vehicleMode},setVehicleMode,get zoom(){return +camZoom.toFixed(3)},get wheels(){return {hero:heroWheels,lite:liteWheels,gt86:gt86Wheels,sport:sportWheels,hatch:hatchWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:sbVel.reduce((m,v)=>Math.max(m,Math.abs(v)),0)}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},motorway,get mapBounds(){return {left:WALL_LEFT,right:WALL_RIGHT,top:WALL_TOP,bottom:WALL_BOTTOM}},get wheelState(){return {detached:wheelDetached.slice(),events:wheelDetachEvents,lastCorner:lastDetachCorner,clunks:clunkCount,drop:wheelDrop,pitch:wheelPitch,roll:wheelRoll,sparks:sparkAlive,sparksSpawned,alive:detachedWheels.length,detachedWheels:detachedWheels.map(d=>({corner:d.corner,settled:d.settled,age:+d.age.toFixed(3),x:+d.steer.position.x.toFixed(3),y:+d.steer.position.y.toFixed(3),z:+d.steer.position.z.toFixed(3),v:+d.vel.length().toFixed(3),visible:d.steer.visible,parentIsWorld:d.steer.parent===world,radius:d.radius})),hubVisible:brakeHubs.map(h=>h.visible),alert:document.getElementById('wheelAlert').classList.contains('show'),alertText:document.getElementById('wheelAlert').textContent,hudWheels:document.getElementById('wheelText').textContent}},forceDetach(corner=0){detachSequence++;return detachWheel(corner)},get occupants(){return {airbagsFired,airbagDeployCount,airbagTimer,bagsVisible:airbagBags.map(g=>g.visible),bagScale:airbagBags.map(g=>+g.scale.x.toFixed(3)),dummyRotation:+dummyGroup.rotation.x.toFixed(3),dummyVisible:dummyGroup.visible,dummyParent:dummyGroup.parent===carRoot,dummyParentIsWorld:dummyGroup.parent===world,dummyParts:dummyMeshCount,dummyGroups:dummyGroup.children.length,dummyMeshes:dummyMeshCount,dummyMode,dummyEjected,dummySettled,dummyEjectCount,dummySettledAt,dummyPos:dummyGroup.position.toArray().map(v=>+v.toFixed(2)),dummyTorsoX:+dummyTorso.rotation.x.toFixed(3),dummyHeadX:+dummyHead.rotation.x.toFixed(3),dummyHome:dummyHomePos.toArray(),interiorDetail:interiorDetailGroup.visible,hudAirbag:document.getElementById('airbagText').textContent}},testDummyCrash(kmh=150,vx=20,vz=0,nx=1,nz=0){dummyCrash(kmh,vx,vz,nx,nz,nx*0.3,nz*0.3);return {mode:dummyMode,ejected:dummyEjected}},topSpeed:TOP_SPEED};
 Object.assign(window.__lab,{
+ setZoom(v){camZoom=clampCamZoom(+v);return camZoom},
+ resetZoom(){camZoom=1;return camZoom},
  setLightMode,
  setTractionControl(v){setTractionControl(v);return tractionControl;},
  setPaint(i){setPaint(i);return {name:currentPaintName(),hex:currentPaintHex().toString(16).padStart(6,'0')};},
