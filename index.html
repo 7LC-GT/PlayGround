@@ -443,6 +443,7 @@ let liteCar=null,liteTail=null,heroCar=null,heroLoading=false;
 // Second playable model: Toyota GT86 (converted from the supplied .blend). R8 stays the default.
 let gt86Car=null,gt86Wheels=[],gt86BodyMeshes=[],gt86Loading=false,gt86Ready=false,gt86Waiters=[],vehicleMode='r8';
 let sportCar=null,sportWheels=[],sportBodyMeshes=[],sportLoading=false,sportReady=false,sportWaiters=[],sportDeformDefs=null;
+let hatchCar=null,hatchWheels=[],hatchBodyMeshes=[],hatchLoading=false,hatchReady=false,hatchWaiters=[],hatchDeformDefs=null;
 let r8DeformDefs=null,liteDeformDefs=null,gt86DeformDefs=null;
 const fallbackDeformDefs=[{mesh:fallbackBody,rot:1,scale:1,offset:[0,1.05,0]},{mesh:fallbackRoof,rot:1,scale:1,offset:[0,1.95,-.3]}];
 // Wheel centres in lite-model units (local space before the proxy is rotated/scaled)
@@ -603,11 +604,14 @@ const SPORT_LOCAL_GEOM=SPORT_WHEEL_REST.map(([x,y,z])=>({x:-x*SPORT_SCALE,y:y*SP
 const sportPaintMat=new THREE.MeshPhysicalMaterial({color:0xe84a1c,metalness:.58,roughness:.24,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.45});
 sportPaintMat.userData.baseHex=paintPalette[PAINT_DEFAULTS.sport][1];
 sportPaintMat.userData.paintBase={metalness:.58,roughness:.24,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.45};
+const hatchPaintMat=new THREE.MeshPhysicalMaterial({name:'Hatch_Paint_Metallic',color:paintPalette[PAINT_DEFAULTS.hatch][1],metalness:.62,roughness:.22,clearcoat:1,clearcoatRoughness:.035,envMapIntensity:1.45});
+hatchPaintMat.userData.baseHex=paintPalette[PAINT_DEFAULTS.hatch][1];
+hatchPaintMat.userData.paintBase={metalness:.62,roughness:.22,clearcoat:1,clearcoatRoughness:.035,envMapIntensity:1.45};
 const paintState={
  r8:{index:PAINT_DEFAULTS.r8,mats:carPaintMats},
  gt86:{index:PAINT_DEFAULTS.gt86,mats:[]},
  sport:{index:PAINT_DEFAULTS.sport,mats:[sportPaintMat]},
- hatch:{index:PAINT_DEFAULTS.hatch,mats:[]}
+ hatch:{index:PAINT_DEFAULTS.hatch,mats:[hatchPaintMat]}
 };
 const UPGRADE_NAMES=['STOCK','STAGE 1','STAGE 2','STAGE 3'],UPGRADE_LEVELS=UPGRADE_NAMES.length-1,UPGRADE_KEYS=['engine','handling','brakes'];
 const UPGRADE_FX={
@@ -745,33 +749,119 @@ function ensureSport(cb){
   updateVehicleVisibility();updateVehicleBadge();
  },xhr=>{if(vehicleMode==='sport'){const b=document.getElementById('modelBadge');if(b&&xhr.total)b.textContent='SPORT · LOADING '+Math.min(100,Math.round(xhr.loaded/xhr.total*100))+'%'}},()=>{sportLoading=false;const waiters=sportWaiters.splice(0);for(const fn of waiters)fn(false);updateVehicleBadge()});
 }
+
+// ---- Hatch Concept 2016 (fourth playable model, converted from supplied OBJ/textures) ----
+// Node rest positions inside models/hatch.glb (glTF space, +Z is the nose before the yaw flip).
+const HATCH_WHEELS=[
+ {name:'HATCH_Wheel_FL',x:1.544347,y:.636283,z:2.468504,front:true},
+ {name:'HATCH_Wheel_FR',x:-1.54127,y:.636283,z:2.468504,front:true},
+ {name:'HATCH_Wheel_RL',x:1.544347,y:.636283,z:-2.651256,front:false},
+ {name:'HATCH_Wheel_RR',x:-1.54194,y:.636283,z:-2.651256,front:false}
+];
+const HATCH_WHEEL_R=.64;
+const HATCH_LOCAL_GEOM=HATCH_WHEELS.map(w=>({x:-w.x,y:w.y,z:-w.z,radius:HATCH_WHEEL_R}));
+// Cabin anchor points for the crash dummy and airbags (local x is negative on the left side).
+const HATCH_DUMMY_HOME=[-.62,1.02,-.12];
+const HATCH_AIRBAG_HOMES=[[-.62,1.58,-.88],[.62,1.6,-.86]];
+function tuneHatchMaterial(o){
+ const mat=o.material;if(!mat)return;const name=mat.name||'';
+ if(mat.map){mat.map.anisotropy=Math.min(8,renderer.capabilities.getMaxAnisotropy());mat.map.needsUpdate=true}
+ switch(name){
+  case 'Paint_Metallic':o.material=hatchPaintMat;break;
+  case 'HatchConcept_Glass':o.material=heroMats.glass;break;
+  case 'Tire_TG_225_35R19':mat.roughness=.9;mat.metalness=.02;mat.envMapIntensity=.45;mat.needsUpdate=true;break;
+  case 'Rim_TG002':mat.color.setHex(0xe6e9eb);mat.metalness=.86;mat.roughness=.26;mat.envMapIntensity=1.55;mat.needsUpdate=true;break;
+  case 'Rim_TG002_Decals':mat.transparent=true;mat.depthWrite=false;mat.metalness=.55;mat.roughness=.36;mat.envMapIntensity=1.2;mat.needsUpdate=true;break;
+  case 'Brakes_SUV':mat.metalness=.86;mat.roughness=.32;mat.envMapIntensity=1.25;mat.needsUpdate=true;break;
+  case 'Exhaust_FuelTank':mat.metalness=.9;mat.roughness=.38;mat.envMapIntensity=1.3;mat.needsUpdate=true;break;
+  case 'HatchConsept2016_Interior':mat.color.setHex(0x1a1d21);mat.roughness=.84;mat.metalness=.06;mat.envMapIntensity=.55;mat.needsUpdate=true;break;
+  case 'HatchConsept2016_LicencePlates':mat.color.setHex(0xd5d9dc);mat.roughness=.52;mat.metalness=.2;mat.needsUpdate=true;break;
+  case 'Plastic':mat.color.setHex(0x15181b);mat.roughness=.66;mat.metalness=.08;mat.needsUpdate=true;break;
+  case 'Plastic_Lights':mat.color.setHex(0x0b0d10);mat.roughness=.36;mat.metalness=.42;mat.envMapIntensity=1.15;mat.needsUpdate=true;break;
+  case 'Bottom':mat.color.setHex(0x0b0c0e);mat.roughness=.82;mat.metalness=.08;mat.needsUpdate=true;break;
+  case 'Moldings':mat.color.setHex(0x171a1d);mat.roughness=.52;mat.metalness=.3;mat.needsUpdate=true;break;
+  case 'Rubber':mat.color.setHex(0x0c0e10);mat.roughness=.9;mat.metalness=.02;mat.needsUpdate=true;break;
+  case 'Carbon_Forged':mat.color.setHex(0x14171b);mat.roughness=.32;mat.metalness=.58;mat.envMapIntensity=1.35;mat.needsUpdate=true;break;
+  case 'Mirrors':mat.metalness=1;mat.roughness=.05;mat.envMapIntensity=1.5;mat.needsUpdate=true;break;
+  case 'Light_B':mat.color.setHex(0x7a0d0d);mat.roughness=.24;mat.metalness=.15;if(mat.emissive){mat.emissive.setHex(0x420607);mat.emissiveIntensity=.65}mat.needsUpdate=true;break;
+  case 'Light_F':mat.color.setHex(0xf1efe2);mat.roughness=.18;mat.metalness=.1;if(mat.emissive){mat.emissive.setHex(0xfff3d6);mat.emissiveIntensity=.38}mat.needsUpdate=true;break;
+  case 'Glass_Lights_Polycarbonate':mat.color.setHex(0xcfe0ea);mat.roughness=.07;mat.metalness=.15;mat.envMapIntensity=1.4;mat.needsUpdate=true;break;
+  case 'Glass_Lights_Polycarbonate_Smoked':mat.color.setHex(0x14181e);mat.roughness=.1;mat.metalness=.25;mat.envMapIntensity=1.35;mat.needsUpdate=true;break;
+  case 'Glass_Milky_Thin':mat.color.setHex(0xd4dde3);mat.roughness=.16;mat.metalness=.12;mat.needsUpdate=true;break;
+  case 'Glass_Lens':mat.transparent=true;mat.opacity=.58;mat.depthWrite=false;mat.roughness=.06;mat.metalness=.1;mat.needsUpdate=true;break;
+  case 'Glass_Turns':mat.color.setHex(0xd46716);mat.roughness=.2;mat.metalness=.1;if(mat.emissive){mat.emissive.setHex(0x421b03);mat.emissiveIntensity=.3}mat.needsUpdate=true;break;
+  case 'Reflectors':case 'Reflector_Bump':mat.metalness=.92;mat.roughness=.14;mat.envMapIntensity=1.45;mat.needsUpdate=true;break;
+ }
+}
+function buildHatch(src){
+ const car=new THREE.Group();car.name='hatchCar';
+ src.traverse(o=>{if(o.isMesh)tuneHatchMaterial(o)});
+ const wheels=[];
+ for(let i=0;i<HATCH_WHEELS.length;i++){
+  const d=HATCH_WHEELS[i],node=src.getObjectByName(d.name);if(!node)return false;
+  const steer=new THREE.Group();steer.position.set(d.x,d.y,d.z);
+  const spin=new THREE.Group();steer.add(spin);
+  for(const ch of [...node.children]){ch.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true}});spin.add(ch)}
+  src.remove(node);car.add(steer);
+  wheels.push({steer,spin,front:d.front,radius:HATCH_WHEEL_R,corner:i,parent:car,homePos:steer.position.clone(),homeQuat:steer.quaternion.clone(),homeScale:steer.scale.clone()});
+ }
+ const bodyGroup=new THREE.Group();bodyGroup.name='hatchBody';const bodyMeshes=[],deformable=[];
+ for(const node of [...src.children]){
+  const deform=node.name.startsWith('HATCH_Deform_');
+  node.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;bodyMeshes.push(o);if(deform&&o.material!==heroMats.glass)deformable.push(o)}});
+  bodyGroup.add(node);
+ }
+ car.add(bodyGroup);
+ car.rotation.y=Math.PI; // same nose direction (-Z) as the R8
+ hatchWheels=wheels;hatchBodyMeshes=bodyMeshes;
+ hatchDeformDefs=deformable.map(mesh=>({mesh,rot:-1,scale:1,offset:[0,0,0]}));
+ hatchCar=car;car.visible=(vehicleMode==='hatch');carRoot.add(car);
+ prepareGlassForVehicle('hatch',car);
+ applyPaintWear(exploded||explosionFlash>0?1:Math.round(damage*2)/200);
+ return true;
+}
+function ensureHatch(cb){
+ if(hatchReady){cb&&cb();return}
+ if(cb)hatchWaiters.push(cb);
+ if(hatchLoading)return;
+ hatchLoading=true;updateVehicleBadge();
+ new GLTFLoader().load('models/hatch.glb',gltf=>{
+  const ok=buildHatch(gltf.scene);
+  hatchLoading=false;hatchReady=ok;
+  const waiters=hatchWaiters.splice(0);for(const fn of waiters)fn(ok);
+  updateVehicleVisibility();updateVehicleBadge();
+ },xhr=>{if(vehicleMode==='hatch'){const b=document.getElementById('modelBadge');if(b&&xhr.total)b.textContent='HATCH · LOADING '+Math.min(100,Math.round(xhr.loaded/xhr.total*100))+'%'}},()=>{hatchLoading=false;const waiters=hatchWaiters.splice(0);for(const fn of waiters)fn(false);updateVehicleBadge()});
+}
 function updateVehicleBadge(){
  const badge=document.getElementById('modelBadge'),btn=document.getElementById('toggleCar'),paintRow=document.getElementById('paintRow');
- if(btn)btn.textContent=vehicleMode==='gt86'?'GT86':vehicleMode==='sport'?'SPORT':'R8 V10';
+ if(btn)btn.textContent=vehicleMode==='gt86'?'GT86':vehicleMode==='sport'?'SPORT':vehicleMode==='hatch'?'HATCH':'R8 V10';
  if(paintRow)paintRow.style.display='';
  refreshCustomizationUI();
  if(!badge)return;
  if(vehicleMode==='gt86'){badge.textContent=gt86Ready?'GT86 · RALLY SPEC':gt86Loading?'GT86 · LOADING':'GT86 · UNAVAILABLE';return}
  if(vehicleMode==='sport'){badge.textContent=sportReady?'SPORT · CONCEPT':sportLoading?'SPORT · LOADING':'SPORT · UNAVAILABLE';return}
+ if(vehicleMode==='hatch'){badge.textContent=hatchReady?'HATCH · CONCEPT 2016':hatchLoading?'HATCH · LOADING':'HATCH · UNAVAILABLE';return}
  if(heroCar)badge.textContent='R8 V10 · FULL DETAIL';
  else if(liteCar)badge.textContent='R8 V10 · LITE PROXY';
  else badge.textContent='R8 V10';
 }
 function updateVehicleVisibility(){
- const gt=vehicleMode==='gt86'&&!!gt86Car,sport=vehicleMode==='sport'&&!!sportCar;
+ const gt=vehicleMode==='gt86'&&!!gt86Car,sport=vehicleMode==='sport'&&!!sportCar,hatch=vehicleMode==='hatch'&&!!hatchCar;
  if(gt86Car)gt86Car.visible=gt;
  if(sportCar)sportCar.visible=sport;
- if(heroCar)heroCar.visible=!gt&&!sport;
- const liteOn=!gt&&!sport&&!heroCar&&!!liteCar;
+ if(hatchCar)hatchCar.visible=hatch;
+ if(heroCar)heroCar.visible=!gt&&!sport&&!hatch;
+ const liteOn=!gt&&!sport&&!hatch&&!heroCar&&!!liteCar;
  if(liteCar)liteCar.visible=liteOn;
  if(liteTail)liteTail.visible=liteOn;
- setFallbackVisible(!gt&&!sport&&!heroCar&&!liteCar);
+ setFallbackVisible(!gt&&!sport&&!hatch&&!heroCar&&!liteCar);
  syncWheelDetachVisuals();
 }
 function setVehicleMode(mode){
- if(mode===vehicleMode&&((mode!=='gt86'||gt86Ready)&&(mode!=='sport'||sportReady)))return;
+ if(mode===vehicleMode&&((mode!=='gt86'||gt86Ready)&&(mode!=='sport'||sportReady)&&(mode!=='hatch'||hatchReady)))return;
  if(mode==='gt86'&&!gt86Ready){ensureGT86(ok=>{if(ok)switchVehicleNow('gt86')});return}
  if(mode==='sport'&&!sportReady){ensureSport(ok=>{if(ok)switchVehicleNow('sport')});return}
+ if(mode==='hatch'&&!hatchReady){ensureHatch(ok=>{if(ok)switchVehicleNow('hatch')});return}
  switchVehicleNow(mode);
 }
 function switchVehicleNow(mode){vehicleMode=mode;applyVehicleProfile();updateVehicleVisibility();updateVehicleBadge();reset()}
@@ -781,6 +871,7 @@ function updateWheels(){
  for(const w of liteWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
  for(const w of gt86Wheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
  for(const w of sportWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
+ for(const w of hatchWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
  for(const w of fallbackWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=-wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
 }
 // ---- Independent wheel detachment, runaway wheel physics, brake-hub sparks and damaged handling ----
@@ -791,6 +882,7 @@ const FALLBACK_LOCAL_GEOM=[[-2.15,-2.8],[2.15,-2.8],[-2.15,2.8],[2.15,2.8]].map(
 function activeWheelGeometry(){
  if(vehicleMode==='gt86'&&gt86Car&&gt86Wheels.length===4)return GT86_LOCAL_GEOM;
  if(vehicleMode==='sport'&&sportCar&&sportWheels.length===4)return SPORT_LOCAL_GEOM;
+ if(vehicleMode==='hatch'&&hatchCar&&hatchWheels.length===4)return HATCH_LOCAL_GEOM;
  if(heroCar&&heroWheels.length===4)return HERO_LOCAL_GEOM;
  if(liteCar&&liteWheels.length===4)return LITE_LOCAL_GEOM;
  return FALLBACK_LOCAL_GEOM;
@@ -798,6 +890,7 @@ function activeWheelGeometry(){
 function activeWheelRig(){
  if(vehicleMode==='gt86'&&gt86Car&&gt86Wheels.length===4)return gt86Wheels;
  if(vehicleMode==='sport'&&sportCar&&sportWheels.length===4)return sportWheels;
+ if(vehicleMode==='hatch'&&hatchCar&&hatchWheels.length===4)return hatchWheels;
  if(heroCar&&heroWheels.length===4)return heroWheels;
  if(liteCar&&liteWheels.length===4)return liteWheels;
  return fallbackWheels;
@@ -810,11 +903,11 @@ const brakeHubDiscGeo=new THREE.CylinderGeometry(.27,.27,.075,20),brakeHubHatGeo
 const brakeHubs=[0,1,2,3].map(()=>{const g=new THREE.Group();const disc=new THREE.Mesh(brakeHubDiscGeo,brakeRotorMat);disc.rotation.z=Math.PI/2;disc.castShadow=true;g.add(disc);const hat=new THREE.Mesh(brakeHubHatGeo,brakeHubMat);hat.rotation.z=Math.PI/2;g.add(hat);const cal=new THREE.Mesh(brakeHubCaliperGeo,brakeCaliperMat);cal.position.set(0,.19,.03);g.add(cal);const heat=new THREE.Mesh(brakeHubHeatGeo,brakeHeatMat);heat.rotation.y=Math.PI/2;heat.position.x=.04;g.add(heat);g.visible=false;carRoot.add(g);return g});
 function syncBrakeHubs(){
  const geom=activeWheelGeometry();
- for(let i=0;i<4;i++){const g=geom[i],hub=brakeHubs[i];hub.position.set(g.x,g.y,g.z);hub.scale.setScalar(g.radius/.7);hub.visible=wheelDetached[i]&&!(vehicleMode==='gt86'&&gt86Car)} // GT86 already has modelled rotors in its body
+ for(let i=0;i<4;i++){const g=geom[i],hub=brakeHubs[i];hub.position.set(g.x,g.y,g.z);hub.scale.setScalar(g.radius/.7);hub.visible=wheelDetached[i]&&!((vehicleMode==='gt86'&&gt86Car)||(vehicleMode==='hatch'&&hatchCar))} // GT86 and Hatch already have modelled rotors in their body
 }
 function syncWheelDetachVisuals(){
  const active=activeWheelRig();
- for(const rig of [fallbackWheels,heroWheels,liteWheels,gt86Wheels,sportWheels])for(let i=0;i<rig.length;i++){
+ for(const rig of [fallbackWheels,heroWheels,liteWheels,gt86Wheels,sportWheels,hatchWheels])for(let i=0;i<rig.length;i++){
   const w=rig[i];if(!w||w.steer.parent!==w.parent)continue; // detached wheels live in the world and stay visible
   w.steer.visible=rig===active&&!wheelDetached[i];
  }
@@ -942,7 +1035,7 @@ function maybeDetachWheel(nx,nz,vImpact,vTang,lat,o){
 function resetWheelSystem(){
  for(const d of detachedWheels){const w=d.wheelRef;if(w&&w.parent){w.parent.add(w.steer);w.steer.position.copy(w.homePos);w.steer.quaternion.copy(w.homeQuat);w.steer.scale.copy(w.homeScale);w.steer.visible=true}}
  detachedWheels.length=0;for(let i=0;i<4;i++)wheelDetached[i]=false;
- for(const rig of [fallbackWheels,heroWheels,liteWheels,gt86Wheels,sportWheels])for(const w of rig)if(w){w.steer.position.copy(w.homePos);w.steer.quaternion.copy(w.homeQuat);w.steer.scale.copy(w.homeScale);w.steer.visible=true}
+ for(const rig of [fallbackWheels,heroWheels,liteWheels,gt86Wheels,sportWheels,hatchWheels])for(const w of rig)if(w){w.steer.position.copy(w.homePos);w.steer.quaternion.copy(w.homeQuat);w.steer.scale.copy(w.homeScale);w.steer.visible=true}
  wheelDrop=0;wheelPitch=0;wheelRoll=0;detachSequence=0;lastDetachCorner=-1;highDamageDetachDone=false;
  sparkAccum=0;sparkAlive=0;sparkPrevAlive=0;sparkCursor=0;for(let i=0;i<SPARK_MAX;i++){sparkLife[i]=0;sparkPos[i*3+1]=-999}sparkGeo.attributes.position.needsUpdate=true;
  syncWheelDetachVisuals();
@@ -1060,14 +1153,16 @@ const airbagBags=AIRBAG_HOMES_R8.map(([ax,ay,az])=>{
 });
 // Per-vehicle cabin layout: R8 is right-hand drive with the custom cockpit; the GT86 keeps its own LHD interior.
 function applyVehicleProfile(){
- const gt=vehicleMode==='gt86'&&!!gt86Car,sport=vehicleMode==='sport'&&!!sportCar;
+ const gt=vehicleMode==='gt86'&&!!gt86Car,sport=vehicleMode==='sport'&&!!sportCar,hatch=vehicleMode==='hatch'&&!!hatchCar;
  interiorDetailGroup.visible=vehicleMode==='r8';
  if(gt){dummyHomePos.set(-.68,1.10,.26);for(let i=0;i<airbagBags.length;i++)airbagBags[i].position.fromArray(AIRBAG_HOMES_GT86[i])}
  else if(sport){dummyHomePos.set(-.42,.86,-.22);airbagBags[0].position.set(-.42,.97,-.62);airbagBags[1].position.set(.42,.98,-.6)}
+ else if(hatch){dummyHomePos.fromArray(HATCH_DUMMY_HOME);for(let i=0;i<airbagBags.length;i++)airbagBags[i].position.fromArray(HATCH_AIRBAG_HOMES[i])}
  else{dummyHomePos.set(.9,1.04,.18);for(let i=0;i<airbagBags.length;i++)airbagBags[i].position.fromArray(AIRBAG_HOMES_R8[i])}
  if(gt&&gt86DeformDefs){setDeformTarget(gt86DeformDefs);resetSoftBodyState()}
  else if(sport&&sportDeformDefs){setDeformTarget(sportDeformDefs);resetSoftBodyState()}
- else if(vehicleMode==='gt86'||vehicleMode==='sport'){ /* model still loading; keep the visible deformation target until the switch completes */ }
+ else if(hatch&&hatchDeformDefs){setDeformTarget(hatchDeformDefs);resetSoftBodyState()}
+ else if(vehicleMode==='gt86'||vehicleMode==='sport'||vehicleMode==='hatch'){ /* model still loading; keep the visible deformation target until the switch completes */ }
  else if(heroCar&&r8DeformDefs){setDeformTarget(r8DeformDefs);resetSoftBodyState()}
  else if(liteCar&&liteDeformDefs){setDeformTarget(liteDeformDefs);resetSoftBodyState()}
  else{setDeformTarget(fallbackDeformDefs);resetSoftBodyState()}
@@ -1830,8 +1925,8 @@ function updateEngineAudio(dt){
   if(sp<1.5&&throttle)rpmTarget=3200;
   if(engineHealth<40)rpmTarget*=.72;
  }
- const gt=vehicleMode==='gt86',sport=vehicleMode==='sport';
- if(gear>lastGear+0.5&&gear>0)shiftCut=gt?.10:sport?.11:.14;
+ const gt=vehicleMode==='gt86',sport=vehicleMode==='sport',hatch=vehicleMode==='hatch';
+ if(gear>lastGear+0.5&&gear>0)shiftCut=gt?.10:sport?.11:hatch?.12:.14;
  lastGear=gear;shiftCut=Math.max(0,shiftCut-dt);
  engineRpm+=(rpmTarget-engineRpm)*(1-Math.exp(-dt*(rpmTarget>engineRpm?10:6.5)));
  if(shiftCut>0)engineRpm*=.94;
@@ -1843,26 +1938,26 @@ function updateEngineAudio(dt){
   if(audioMisfire>0){audioMisfire-=dt;sput=heavy?.06:.16;rpmWobble=1-(heavy?.32:.16)*(.5+Math.random()*.5)}
  }
  if(!running){sput=0;audioMisfire=0}
- // Firing frequency is 5 pulses/rev for the V10, 2 for the GT86 flat-four, 4 for the SPORT cross-plane V8.
- const f=Math.max(12,engineRpm/60*(sport?4:gt?2:5)*rpmWobble),t=audioCtx.currentTime,n=engineNodes;
+ // Firing frequency is 5 pulses/rev for the V10, 2 for the GT86 flat-four and Hatch turbo four, 4 for the SPORT cross-plane V8.
+ const f=Math.max(12,engineRpm/60*(sport?4:gt||hatch?2:5)*rpmWobble),t=audioCtx.currentTime,n=engineNodes;
  n.osc1.frequency.setTargetAtTime(f,t,.02);
  n.osc2.frequency.setTargetAtTime(f*.5,t,.02);
  n.osc3.frequency.setTargetAtTime(f*2.004,t,.02);
  n.osc4.frequency.setTargetAtTime(f*.25,t,.02);
- n.osc2.detune.setTargetAtTime((sport?-22:gt?-26:-18)+engineRpm*(gt?.004:sport?.003:.002),t,.05);
- n.osc3.detune.setTargetAtTime(gt?7:12,t,.05);
- n.g1.gain.setTargetAtTime(sport?.54:gt?.58:.5,t,.06);
- n.g2.gain.setTargetAtTime((sport?.42:gt?.52:.32)*((gt||sport)?1+.1*Math.sin(t*12+engineRpm*.0017):1),t,.06);
- n.g3.gain.setTargetAtTime(sport?.13:gt?.1:.18,t,.06);
- n.g4.gain.setTargetAtTime(sport?.24:gt?.17:.34,t,.06);
+ n.osc2.detune.setTargetAtTime((sport?-22:gt?-26:hatch?-24:-18)+engineRpm*(gt?.004:sport?.003:hatch?.0035:.002),t,.05);
+ n.osc3.detune.setTargetAtTime(gt?7:hatch?9:12,t,.05);
+ n.g1.gain.setTargetAtTime(sport?.54:gt?.58:hatch?.52:.5,t,.06);
+ n.g2.gain.setTargetAtTime((sport?.42:gt?.52:hatch?.44:.32)*((gt||sport||hatch)?1+.1*Math.sin(t*12+engineRpm*.0017):1),t,.06);
+ n.g3.gain.setTargetAtTime(sport?.13:gt?.1:hatch?.11:.18,t,.06);
+ n.g4.gain.setTargetAtTime(sport?.24:gt?.17:hatch?.22:.34,t,.06);
  const load=running?(throttle?1:reverse?.55:brake?.15:.28):0,cut=shiftCut>0?.45:1;
- const vol=running?(.055+.14*load*(.35+.65*Math.min(1,engineRpm/8000)))*cut*(sport?1.07:gt?1.04:1)*sput:0;
+ const vol=running?(.055+.14*load*(.35+.65*Math.min(1,engineRpm/8000)))*cut*(sport?1.07:gt?1.04:hatch?1:1)*sput:0;
  n.engineGain.gain.setTargetAtTime(vol,t,.035);
- n.lp.frequency.setTargetAtTime(sport?280+engineRpm*.54+load*engineRpm*.34+(throttle?760:0):gt?240+engineRpm*.48+load*engineRpm*.3+(throttle?650:0):320+engineRpm*.62+load*engineRpm*.38+(throttle?900:0),t,.04);
- n.noiseGain.gain.setTargetAtTime((.006+.05*load)*Math.min(1,engineRpm/7000)*(throttle?1.8:.5)*cut*(gt?.85:sport?.92:1)*sput,t,.05);
- n.nFilter.frequency.setTargetAtTime(sport?220+engineRpm*.46+f*2.4:gt?190+engineRpm*.42+f*2.7:260+engineRpm*.5+f*2.2,t,.05);
- n.body.frequency.setTargetAtTime(sport?Math.min(320,120+f*1.8):gt?Math.min(190,110+f*2.2):Math.min(520,f*1.4),t,.05);
- n.body.gain.setTargetAtTime(sport?6.2:gt?7.5:5,t,.08);
+ n.lp.frequency.setTargetAtTime(sport?280+engineRpm*.54+load*engineRpm*.34+(throttle?760:0):gt?240+engineRpm*.48+load*engineRpm*.3+(throttle?650:0):hatch?300+engineRpm*.55+load*engineRpm*.4+(throttle?850:0):320+engineRpm*.62+load*engineRpm*.38+(throttle?900:0),t,.04);
+ n.noiseGain.gain.setTargetAtTime((.006+.05*load)*Math.min(1,engineRpm/7000)*(throttle?1.8:.5)*cut*(gt?.85:sport?.92:hatch?.9:1)*sput,t,.05);
+ n.nFilter.frequency.setTargetAtTime(sport?220+engineRpm*.46+f*2.4:gt?190+engineRpm*.42+f*2.7:hatch?240+engineRpm*.44+f*2.5:260+engineRpm*.5+f*2.2,t,.05);
+ n.body.frequency.setTargetAtTime(sport?Math.min(320,120+f*1.8):gt?Math.min(190,110+f*2.2):hatch?Math.min(280,118+f*2):Math.min(520,f*1.4),t,.05);
+ n.body.gain.setTargetAtTime(sport?6.2:gt?7.5:hatch?6:5,t,.08);
 }
 
 // ---- Engine health, window shatter, steam/smoke/fire, explosion & burnt wreck ----
@@ -1940,10 +2035,10 @@ const engineWarnEl=document.getElementById('engineWarn');
 if(engineWarnEl)engineWarnEl.addEventListener('click',()=>{restartEngine()});
 
 // ---- Window pane extraction and shatter ----
-const glassPanes={fallback:[],lite:[],r8:[],gt86:[],sport:[]};
+const glassPanes={fallback:[],lite:[],r8:[],gt86:[],sport:[],hatch:[]};
 let glassShatterEvents=0,glassShardCount=0;
 const GLASS_WINDOWS=new Set(['windshield','rear','left','right','all']),GLASS_EVERY=new Set(['windshield','rear','left','right','all','light']);
-function glassActiveKey(){if(vehicleMode==='gt86'&&gt86Car)return 'gt86';if(vehicleMode==='sport'&&sportCar)return 'sport';if(heroCar)return 'r8';if(liteCar)return 'lite';return 'fallback'}
+function glassActiveKey(){if(vehicleMode==='gt86'&&gt86Car)return 'gt86';if(vehicleMode==='sport'&&sportCar)return 'sport';if(vehicleMode==='hatch'&&hatchCar)return 'hatch';if(heroCar)return 'r8';if(liteCar)return 'lite';return 'fallback'}
 function prepareGlassForVehicle(key,root){
  if(glassPanes[key].some(p=>p.extracted))return;
  const meshes=[];root.traverse(o=>{if(o.isMesh&&o.material===heroMats.glass&&!o.userData.glassSource&&!o.userData.glassPane)meshes.push(o)});
@@ -2003,7 +2098,7 @@ function glassImpact(sevKmh,lnx,lnz,forceAll=false){
 }
 function resetGlassPanes(){
  for(const key of Object.keys(glassPanes))for(const p of glassPanes[key])p.mesh.visible=true;
- if(fallbackRoof)fallbackRoof.visible=!((vehicleMode==='gt86'&&gt86Car)||(vehicleMode==='sport'&&sportCar))&&!heroCar&&!liteCar;
+ if(fallbackRoof)fallbackRoof.visible=!((vehicleMode==='gt86'&&gt86Car)||(vehicleMode==='sport'&&sportCar)||(vehicleMode==='hatch'&&hatchCar))&&!heroCar&&!liteCar;
  clearFxPool(glassFx);glassShatterEvents=0;glassShardCount=0;
 }
 
@@ -2100,7 +2195,7 @@ let burntRecords=[];
 function setBurntWreck(on){
  if(on){
   if(burntRecords.length)return;
-  const root=(vehicleMode==='gt86'&&gt86Car)?gt86Car:(vehicleMode==='sport'&&sportCar)?sportCar:(heroCar||liteCar||null);if(!root)return;
+  const root=(vehicleMode==='gt86'&&gt86Car)?gt86Car:(vehicleMode==='sport'&&sportCar)?sportCar:(vehicleMode==='hatch'&&hatchCar)?hatchCar:(heroCar||liteCar||null);if(!root)return;
   const seen=new Set();
   root.traverse(o=>{
    if(!o.isMesh||!o.material)return;const m=o.material;if(!m||seen.has(m)||isVehiclePaintMat(m)||m===heroMats.glass||m.transparent||o.userData.glassPane)return;
@@ -2196,11 +2291,11 @@ function playBoomSound(){
 }
 registerFallbackGlass();
 
-const panel=document.getElementById('panel');document.getElementById('menuBtn').onclick=()=>panel.classList.toggle('open');document.getElementById('resetBtn').onclick=reset;document.getElementById('repairBtn').onclick=repairVehicle;document.getElementById('toggleBlocks').onclick=e=>{blocks=!blocks;e.target.textContent=blocks?'ON':'OFF'};function setTractionControl(v){tractionControl=!!v;const b=document.getElementById('toggleTraction');if(b){b.textContent=tractionControl?'ON':'OFF';b.style.borderColor=tractionControl?'':'rgba(231,179,74,.7)';b.style.color=tractionControl?'':'#f3cf84'}}document.getElementById('toggleTraction').onclick=()=>setTractionControl(!tractionControl);const lightModes=['day','sunset','night'];let lightModeIdx=0;function setLightMode(mode){lightModeIdx=Math.max(0,lightModes.indexOf(mode));applyTimeOfDay(mode);const b=document.getElementById('toggleLight');if(b)b.textContent=mode==='sunset'?'DUSK':mode.toUpperCase()}document.getElementById('toggleLight').onclick=()=>setLightMode(lightModes[(lightModeIdx+1)%lightModes.length]);document.getElementById('cyclePaint').onclick=()=>setPaint(activePaintState().index+1);document.getElementById('upgradeEngine').onclick=()=>cycleUpgrade('engine');document.getElementById('upgradeHandling').onclick=()=>cycleUpgrade('handling');document.getElementById('upgradeBrakes').onclick=()=>cycleUpgrade('brakes');document.getElementById('toggleAudio').onclick=()=>setAudioEnabled(!audioOn);document.getElementById('toggleCar').onclick=()=>{const order=['r8','gt86','sport'];setVehicleMode(order[(order.indexOf(vehicleMode)+1)%order.length])};
+const panel=document.getElementById('panel');document.getElementById('menuBtn').onclick=()=>panel.classList.toggle('open');document.getElementById('resetBtn').onclick=reset;document.getElementById('repairBtn').onclick=repairVehicle;document.getElementById('toggleBlocks').onclick=e=>{blocks=!blocks;e.target.textContent=blocks?'ON':'OFF'};function setTractionControl(v){tractionControl=!!v;const b=document.getElementById('toggleTraction');if(b){b.textContent=tractionControl?'ON':'OFF';b.style.borderColor=tractionControl?'':'rgba(231,179,74,.7)';b.style.color=tractionControl?'':'#f3cf84'}}document.getElementById('toggleTraction').onclick=()=>setTractionControl(!tractionControl);const lightModes=['day','sunset','night'];let lightModeIdx=0;function setLightMode(mode){lightModeIdx=Math.max(0,lightModes.indexOf(mode));applyTimeOfDay(mode);const b=document.getElementById('toggleLight');if(b)b.textContent=mode==='sunset'?'DUSK':mode.toUpperCase()}document.getElementById('toggleLight').onclick=()=>setLightMode(lightModes[(lightModeIdx+1)%lightModes.length]);document.getElementById('cyclePaint').onclick=()=>setPaint(activePaintState().index+1);document.getElementById('upgradeEngine').onclick=()=>cycleUpgrade('engine');document.getElementById('upgradeHandling').onclick=()=>cycleUpgrade('handling');document.getElementById('upgradeBrakes').onclick=()=>cycleUpgrade('brakes');document.getElementById('toggleAudio').onclick=()=>setAudioEnabled(!audioOn);document.getElementById('toggleCar').onclick=()=>{const order=['r8','gt86','sport','hatch'];setVehicleMode(order[(order.indexOf(vehicleMode)+1)%order.length])};
 const basePixelRatio=pixelRatio,minPixelRatio=Math.max(1,basePixelRatio*(coarse?.72:.8));let perfWarm=0,perfAvg=16.7,perfCool=0,lowTier=false;
 function setLowTier(){if(lowTier)return;lowTier=true;sun.castShadow=false;renderer.shadowMap.enabled=false;scene.traverse(o=>{if(o.isMesh){const ms=Array.isArray(o.material)?o.material:[o.material];for(const m of ms)if(m)m.needsUpdate=true}});perfCool=2.5}
 function adaptQuality(rawMs,frame){perfWarm+=frame;if(perfWarm<2.5)return;perfAvg+=(rawMs-perfAvg)*.045;perfCool-=frame;if(perfCool>0)return;if(perfAvg>24&&pixelRatio>minPixelRatio+.001){pixelRatio=Math.max(minPixelRatio,pixelRatio*.9);renderer.setPixelRatio(pixelRatio);perfCool=1.1}else if(perfAvg>38&&pixelRatio<=minPixelRatio+.001&&!lowTier){setLowTier()}else if(perfAvg<16&&pixelRatio<basePixelRatio&&!lowTier){pixelRatio=Math.min(basePixelRatio,pixelRatio*1.05);renderer.setPixelRatio(pixelRatio);perfCool=2.2}}
-let last=performance.now();function loop(t){const rawMs=Math.min(500,Math.max(0,t-last));last=t;const frame=rawMs/1000;if(frame>0){const steps=Math.min(28,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(rawMs,frame)}renderCamera(frame);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}},get heroCar(){return heroCar},get liteCar(){return liteCar},get gt86Car(){return gt86Car},get sportCar(){return sportCar},get vehicleMode(){return vehicleMode},setVehicleMode,get wheels(){return {hero:heroWheels,lite:liteWheels,gt86:gt86Wheels,sport:sportWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:sbVel.reduce((m,v)=>Math.max(m,Math.abs(v)),0)}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},motorway,get mapBounds(){return {left:WALL_LEFT,right:WALL_RIGHT,top:WALL_TOP,bottom:WALL_BOTTOM}},get wheelState(){return {detached:wheelDetached.slice(),events:wheelDetachEvents,lastCorner:lastDetachCorner,clunks:clunkCount,drop:wheelDrop,pitch:wheelPitch,roll:wheelRoll,sparks:sparkAlive,sparksSpawned,alive:detachedWheels.length,detachedWheels:detachedWheels.map(d=>({corner:d.corner,settled:d.settled,age:+d.age.toFixed(3),x:+d.steer.position.x.toFixed(3),y:+d.steer.position.y.toFixed(3),z:+d.steer.position.z.toFixed(3),v:+d.vel.length().toFixed(3),visible:d.steer.visible,parentIsWorld:d.steer.parent===world,radius:d.radius})),hubVisible:brakeHubs.map(h=>h.visible),alert:document.getElementById('wheelAlert').classList.contains('show'),alertText:document.getElementById('wheelAlert').textContent,hudWheels:document.getElementById('wheelText').textContent}},forceDetach(corner=0){detachSequence++;return detachWheel(corner)},get occupants(){return {airbagsFired,airbagDeployCount,airbagTimer,bagsVisible:airbagBags.map(g=>g.visible),bagScale:airbagBags.map(g=>+g.scale.x.toFixed(3)),dummyRotation:+dummyGroup.rotation.x.toFixed(3),dummyVisible:dummyGroup.visible,dummyParent:dummyGroup.parent===carRoot,dummyParentIsWorld:dummyGroup.parent===world,dummyParts:dummyMeshCount,dummyGroups:dummyGroup.children.length,dummyMeshes:dummyMeshCount,dummyMode,dummyEjected,dummySettled,dummyEjectCount,dummySettledAt,dummyPos:dummyGroup.position.toArray().map(v=>+v.toFixed(2)),dummyTorsoX:+dummyTorso.rotation.x.toFixed(3),dummyHeadX:+dummyHead.rotation.x.toFixed(3),dummyHome:dummyHomePos.toArray(),interiorDetail:interiorDetailGroup.visible,hudAirbag:document.getElementById('airbagText').textContent}},testDummyCrash(kmh=150,vx=20,vz=0,nx=1,nz=0){dummyCrash(kmh,vx,vz,nx,nz,nx*0.3,nz*0.3);return {mode:dummyMode,ejected:dummyEjected}},topSpeed:TOP_SPEED};
+let last=performance.now();function loop(t){const rawMs=Math.min(500,Math.max(0,t-last));last=t;const frame=rawMs/1000;if(frame>0){const steps=Math.min(28,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(rawMs,frame)}renderCamera(frame);renderHud();renderer.render(scene,camera);requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}},get heroCar(){return heroCar},get liteCar(){return liteCar},get gt86Car(){return gt86Car},get sportCar(){return sportCar},get hatchCar(){return hatchCar},get vehicleMode(){return vehicleMode},setVehicleMode,get wheels(){return {hero:heroWheels,lite:liteWheels,gt86:gt86Wheels,sport:sportWheels,hatch:hatchWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:sbVel.reduce((m,v)=>Math.max(m,Math.abs(v)),0)}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},motorway,get mapBounds(){return {left:WALL_LEFT,right:WALL_RIGHT,top:WALL_TOP,bottom:WALL_BOTTOM}},get wheelState(){return {detached:wheelDetached.slice(),events:wheelDetachEvents,lastCorner:lastDetachCorner,clunks:clunkCount,drop:wheelDrop,pitch:wheelPitch,roll:wheelRoll,sparks:sparkAlive,sparksSpawned,alive:detachedWheels.length,detachedWheels:detachedWheels.map(d=>({corner:d.corner,settled:d.settled,age:+d.age.toFixed(3),x:+d.steer.position.x.toFixed(3),y:+d.steer.position.y.toFixed(3),z:+d.steer.position.z.toFixed(3),v:+d.vel.length().toFixed(3),visible:d.steer.visible,parentIsWorld:d.steer.parent===world,radius:d.radius})),hubVisible:brakeHubs.map(h=>h.visible),alert:document.getElementById('wheelAlert').classList.contains('show'),alertText:document.getElementById('wheelAlert').textContent,hudWheels:document.getElementById('wheelText').textContent}},forceDetach(corner=0){detachSequence++;return detachWheel(corner)},get occupants(){return {airbagsFired,airbagDeployCount,airbagTimer,bagsVisible:airbagBags.map(g=>g.visible),bagScale:airbagBags.map(g=>+g.scale.x.toFixed(3)),dummyRotation:+dummyGroup.rotation.x.toFixed(3),dummyVisible:dummyGroup.visible,dummyParent:dummyGroup.parent===carRoot,dummyParentIsWorld:dummyGroup.parent===world,dummyParts:dummyMeshCount,dummyGroups:dummyGroup.children.length,dummyMeshes:dummyMeshCount,dummyMode,dummyEjected,dummySettled,dummyEjectCount,dummySettledAt,dummyPos:dummyGroup.position.toArray().map(v=>+v.toFixed(2)),dummyTorsoX:+dummyTorso.rotation.x.toFixed(3),dummyHeadX:+dummyHead.rotation.x.toFixed(3),dummyHome:dummyHomePos.toArray(),interiorDetail:interiorDetailGroup.visible,hudAirbag:document.getElementById('airbagText').textContent}},testDummyCrash(kmh=150,vx=20,vz=0,nx=1,nz=0){dummyCrash(kmh,vx,vz,nx,nz,nx*0.3,nz*0.3);return {mode:dummyMode,ejected:dummyEjected}},topSpeed:TOP_SPEED};
 Object.assign(window.__lab,{
  setLightMode,
  setTractionControl(v){setTractionControl(v);return tractionControl;},
