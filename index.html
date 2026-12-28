@@ -1492,7 +1492,10 @@ const trafficTailMat=new THREE.MeshStandardMaterial({color:0xb41712,emissive:0xf
 const trafficTaxiSignMat=new THREE.MeshStandardMaterial({color:0xffcf3a,emissive:0xe8a51e,emissiveIntensity:.42,roughness:.45,metalness:.08});
 const trafficTireMat=new THREE.MeshStandardMaterial({color:0x0c0e10,roughness:.92,metalness:.02});
 const trafficHubMat=new THREE.MeshStandardMaterial({color:0xb8c1c7,roughness:.28,metalness:.92});
+const trafficGlassHoleMat=new THREE.MeshStandardMaterial({color:0x05090c,roughness:.94,metalness:.04});
 const trafficPaintCache=new Map(),trafficGeos={};
+// Soft-body caches: per-type lattice topology/tessellated shells are built once and shared; every AI car owns its simulation state.
+const TRAFFIC_SB_TYPES={},trafficTessCache={},trafficLooseWheels=[];
 const TRAFFIC_TYPE_DEFS={
  sedan:{W:3.9,L:8.9,wheelR:.67,wheelW:.5,
   profile:[[-4.3,.94],[-4.15,1.28],[-3.82,1.5],[-2.15,1.68],[-1.28,2.32],[1.22,2.36],[2.28,1.72],[3.95,1.58],[4.35,1.32],[4.38,1.0],[4.2,.74],[3.45,.56],[-3.6,.56],[-3.98,.74]],
@@ -1549,23 +1552,339 @@ function trafficWheelGeo(D){
  const g=new THREE.CylinderGeometry(D.wheelR,D.wheelR,D.wheelW,14,1,false);g.rotateZ(Math.PI/2);
  return trafficWheelGeos[key]=g;
 }
+// ---- Traffic soft-body simulation: mass-spring-damper lattices with plastic yield and breakable beams ----
+// Each AI car owns a node lattice in local car space. Collision impulses are injected into nearby nodes as real
+// velocity, then integrated through damped springs; excess strain becomes permanent plastic set and tears beams.
+const TSB_HOME_K=72,TSB_HOME_D=6.8,TSB_BEAM_K=96,TSB_BEAM_D=9.5,TSB_YIELD=.045,TSB_YIELD_RATE=5.2,TSB_ELASTIC_MAX=1.0,TSB_PLASTIC_MAX=2.6;
+function trafficLatticeFor(type){
+ if(TRAFFIC_SB_TYPES[type])return TRAFFIC_SB_TYPES[type];
+ const D=TRAFFIC_TYPE_DEFS[type],W=D.W,L=D.L;
+ let top=0;for(const p of D.profile)top=Math.max(top,p[1]);
+ const nx=Math.max(4,Math.min(6,Math.round(W/.85))),ny=Math.max(3,Math.min(5,Math.round((top-.15)/.72))),nz=Math.max(7,Math.min(12,Math.round(L/.85)));
+ const SX=nx+1,SY=ny+1,SZ=nz+1,n=SX*SY*SZ;
+ const x0=-W/2+.06,x1=W/2-.06,y0=.16,y1=top+.12,z0=-L/2+.06,z1=L/2-.06;
+ const dx=(x1-x0)/nx,dy=(y1-y0)/ny,dz=(z1-z0)/nz;
+ const rest=new Float32Array(n*3),IDX=(ix,iy,iz)=>ix+SX*(iy+SY*iz);
+ for(let iz=0;iz<=nz;iz++)for(let iy=0;iy<=ny;iy++)for(let ix=0;ix<=nx;ix++){const o=IDX(ix,iy,iz)*3;rest[o]=x0+ix*dx;rest[o+1]=y0+iy*dy;rest[o+2]=z0+iz*dz}
+ const tmp=[];
+ const add=(i,j,w,brk)=>{const a=i*3,b=j*3,ax=rest[b]-rest[a],ay=rest[b+1]-rest[a+1],az=rest[b+2]-rest[a+2],len=Math.hypot(ax,ay,az)||1;tmp.push([i,j,ax/len,ay/len,az/len,w,brk])};
+ for(let iz=0;iz<=nz;iz++)for(let iy=0;iy<=ny;iy++)for(let ix=0;ix<=nx;ix++){
+  const i=IDX(ix,iy,iz);
+  if(ix<nx)add(i,IDX(ix+1,iy,iz),1,.55);
+  if(iz<nz)add(i,IDX(ix,iy,iz+1),1,.62);
+  if(iy<ny)add(i,IDX(ix,iy+1,iz),.9,.48);
+  if(ix<nx&&iz<nz){add(i,IDX(ix+1,iy,iz+1),.5,.34);add(IDX(ix+1,iy,iz),IDX(ix,iy,iz+1),.5,.34)}
+  if(ix<nx&&iy<ny){add(i,IDX(ix+1,iy+1,iz),.45,.30);add(IDX(ix+1,iy,iz),IDX(ix,iy+1,iz),.45,.30)}
+  if(iz<nz&&iy<ny){add(i,IDX(ix,iy+1,iz+1),.45,.30);add(IDX(ix,iy,iz+1),IDX(ix,iy+1,iz),.45,.30)}
+ }
+ const B=tmp.length,bi=new Uint16Array(B),bj=new Uint16Array(B),bdir=new Float32Array(B*3),bw=new Float32Array(B),bth=new Float32Array(B);
+ for(let b=0;b<B;b++){const t=tmp[b];bi[b]=t[0];bj[b]=t[1];bdir[b*3]=t[2];bdir[b*3+1]=t[3];bdir[b*3+2]=t[4];bw[b]=t[5];bth[b]=t[6]}
+ return TRAFFIC_SB_TYPES[type]={type,D,nx,ny,nz,SX,SY,SZ,n,dx,dy,dz,x0,x1,y0,y1,z0,z1,top,rest,B,bi,bj,bdir,bw,bth};
+}
+function makeTrafficSoftState(type){
+ const lat=trafficLatticeFor(type),m=lat.n*3;
+ return {lat,P:new Float32Array(m),E:new Float32Array(m),V:new Float32Array(m),F:new Float32Array(m),D:new Float32Array(m),broken:new Uint8Array(lat.B),brokenCount:0,awake:false,quiet:0,visTimer:0,normFlip:false,targets:null,maxDisp:0,moved:0,seed:1,age:0};
+}
+function trafficSubdivideGeometry(geo,cuts){
+ if(cuts<=1)return geo.clone();
+ const src=geo.index?geo.toNonIndexed():geo;
+ const p=src.attributes.position,nrm=src.attributes.normal,uv=src.attributes.uv;
+ const tri=Math.floor(p.count/3),per=cuts*cuts,total=tri*per;
+ const outP=new Float32Array(total*9),outN=nrm?new Float32Array(total*9):null,outUV=uv?new Float32Array(total*6):null;
+ let pi=0,ui=0;
+ for(let t=0;t<tri;t++){
+  const i0=t*3;
+  const x0=p.getX(i0),y0=p.getY(i0),z0=p.getZ(i0),x1=p.getX(i0+1),y1=p.getY(i0+1),z1=p.getZ(i0+1),x2=p.getX(i0+2),y2=p.getY(i0+2),z2=p.getZ(i0+2);
+  let n0x=0,n0y=0,n0z=0,n1x=0,n1y=0,n1z=0,n2x=0,n2y=0,n2z=0;
+  if(nrm){n0x=nrm.getX(i0);n0y=nrm.getY(i0);n0z=nrm.getZ(i0);n1x=nrm.getX(i0+1);n1y=nrm.getY(i0+1);n1z=nrm.getZ(i0+1);n2x=nrm.getX(i0+2);n2y=nrm.getY(i0+2);n2z=nrm.getZ(i0+2)}
+  let u0=0,v0=0,u1=0,v1=0,u2=0,v2=0;
+  if(uv){u0=uv.getX(i0);v0=uv.getY(i0);u1=uv.getX(i0+1);v1=uv.getY(i0+1);u2=uv.getX(i0+2);v2=uv.getY(i0+2)}
+  const put=(a,b,w)=>{
+   outP[pi++]=x0*w+x1*a+x2*b;outP[pi++]=y0*w+y1*a+y2*b;outP[pi++]=z0*w+z1*a+z2*b;
+   if(outUV){outUV[ui++]=u0*w+u1*a+u2*b;outUV[ui++]=v0*w+v1*a+v2*b}
+   if(nrm){const nx=n0x*w+n1x*a+n2x*b,ny=n0y*w+n1y*a+n2y*b,nz=n0z*w+n1z*a+n2z*b,l=Math.hypot(nx,ny,nz)||1;outN[pi-3]=nx/l;outN[pi-2]=ny/l;outN[pi-1]=nz/l}
+  };
+  for(let i=0;i<cuts;i++)for(let j=0;j<cuts-i;j++){
+   const a0=i/cuts,b0=j/cuts,c0=1-a0-b0,a1=(i+1)/cuts,b1=j/cuts,c1=1-a1-b1,a2=i/cuts,b2=(j+1)/cuts,c2=1-a2-b2;
+   put(a0,b0,c0);put(a1,b1,c1);put(a2,b2,c2);
+   if(i+j<cuts-1){const a3=(i+1)/cuts,b3=(j+1)/cuts,c3=1-a3-b3;put(a1,b1,c1);put(a3,b3,c3);put(a2,b2,c2)}
+  }
+ }
+ const out=new THREE.BufferGeometry();out.setAttribute('position',new THREE.BufferAttribute(outP,3));if(outN)out.setAttribute('normal',new THREE.BufferAttribute(outN,3));else out.computeVertexNormals();if(outUV)out.setAttribute('uv',new THREE.BufferAttribute(outUV,2));
+ if(src!==geo)src.dispose();
+ return out;
+}
+function trafficShellGeoFor(type,key,geo,cuts){
+ const c=trafficTessCache[type]||(trafficTessCache[type]={});
+ if(!c[key])c[key]=cuts>1?trafficSubdivideGeometry(geo,cuts):geo;
+ return c[key];
+}
+function ensureTrafficDeform(a){
+ const sb=a.sb;if(sb.targets)return;
+ const lat=sb.lat,defs=[[a.parts.body,'body',4],[a.parts.glass,'glass',2],[a.parts.trim,'trim',1],[a.parts.head,'head',1],[a.parts.tail,'tail',1]];
+ if(a.parts.taxiSign)defs.push([a.parts.taxiSign,'taxiSign',1]);
+ const list=[];
+ for(const [mesh,key,cuts] of defs){
+  if(!mesh)continue;
+  const base=trafficShellGeoFor(a.type,key,mesh.geometry,cuts),g=base.clone();
+  if(!g.attributes.normal)g.computeVertexNormals();
+  g.attributes.position.setUsage(THREE.DynamicDrawUsage);if(g.attributes.normal)g.attributes.normal.setUsage(THREE.DynamicDrawUsage);
+  const pos=g.attributes.position,n=pos.count,orig=new Float32Array(pos.array),nor=g.attributes.normal,origNor=nor?new Float32Array(nor.array):null;
+  const ixA=new Uint8Array(n),iyA=new Uint8Array(n),izA=new Uint8Array(n),fxA=new Float32Array(n),fyA=new Float32Array(n),fzA=new Float32Array(n);
+  for(let v=0;v<n;v++){
+   const k=v*3,px=orig[k],py=orig[k+1],pz=orig[k+2];
+   const ux=Math.max(0,Math.min(lat.nx-.000001,(px-lat.x0)/lat.dx)),uy=Math.max(0,Math.min(lat.ny-.000001,(py-lat.y0)/lat.dy)),uz=Math.max(0,Math.min(lat.nz-.000001,(pz-lat.z0)/lat.dz));
+   const ix=Math.floor(ux),iy=Math.floor(uy),iz=Math.floor(uz);ixA[v]=ix;iyA[v]=iy;izA[v]=iz;fxA[v]=ux-ix;fyA[v]=uy-iy;fzA[v]=uz-iz;
+  }
+  if(!mesh.userData.baseGeo)mesh.userData.baseGeo=mesh.geometry;
+  mesh.geometry=g;mesh.frustumCulled=false;
+  list.push({mesh,geo:g,pos,orig,norAttr:nor,origNor,ixA,iyA,izA,fxA,fyA,fzA});
+ }
+ sb.targets=list;
+ applyTrafficDeformFn(a,true);
+}
+function applyTrafficDeformFn(a,withNormals=true){
+ const sb=a.sb;if(!sb||!sb.targets)return;
+ const lat=sb.lat,P=sb.P,E=sb.E,D=sb.D,n=lat.n*3;for(let i=0;i<n;i++)D[i]=P[i]+E[i];
+ const invDX=1/lat.dx,invDY=1/lat.dy,invDZ=1/lat.dz,SX=lat.SX,SXSY=SX*lat.SY;
+ let maxD=0,moved=0;
+ for(const t of sb.targets){
+  const pos=t.pos,arr=pos.array,orig=t.orig,nv=pos.count,na=t.norAttr,naArr=na?na.array:null,origNor=t.origNor;
+  const ixA=t.ixA,iyA=t.iyA,izA=t.izA,fxA=t.fxA,fyA=t.fyA,fzA=t.fzA;
+  for(let v=0;v<nv;v++){
+   const fx=fxA[v],fy=fyA[v],fz=fzA[v],b=ixA[v]+SX*(iyA[v]+lat.SY*izA[v]);
+   const i000=b,i100=b+1,i010=b+SX,i110=i010+1,i001=b+SXSY,i101=i001+1,i011=i001+SX,i111=i011+1;
+   const wx0=1-fx,wx1=fx,wy0=1-fy,wy1=fy,wz0=1-fz,wz1=fz;
+   const w000=wx0*wy0*wz0,w100=wx1*wy0*wz0,w010=wx0*wy1*wz0,w110=wx1*wy1*wz0,w001=wx0*wy0*wz1,w101=wx1*wy0*wz1,w011=wx0*wy1*wz1,w111=wx1*wy1*wz1;
+   const n000=i000*3,n100=i100*3,n010=i010*3,n110=i110*3,n001=i001*3,n101=i101*3,n011=i011*3,n111=i111*3;
+   const dx=D[n000]*w000+D[n100]*w100+D[n010]*w010+D[n110]*w110+D[n001]*w001+D[n101]*w101+D[n011]*w011+D[n111]*w111;
+   const dy=D[n000+1]*w000+D[n100+1]*w100+D[n010+1]*w010+D[n110+1]*w110+D[n001+1]*w001+D[n101+1]*w101+D[n011+1]*w011+D[n111+1]*w111;
+   const dz=D[n000+2]*w000+D[n100+2]*w100+D[n010+2]*w010+D[n110+2]*w110+D[n001+2]*w001+D[n101+2]*w101+D[n011+2]*w011+D[n111+2]*w111;
+   const k=v*3;arr[k]=orig[k]+dx;arr[k+1]=orig[k+1]+dy;arr[k+2]=orig[k+2]+dz;
+   if(withNormals&&naArr&&origNor){
+    const bx00=wy0*wz0,bx10=wy1*wz0,bx01=wy0*wz1,bx11=wy1*wz1;
+    const by00=wx0*wz0,by10=wx1*wz0,by01=wx0*wz1,by11=wx1*wz1;
+    const bz00=wx0*wy0,bz10=wx1*wy0,bz01=wx0*wy1,bz11=wx1*wy1;
+    const Dxx=((D[n100]-D[n000])*bx00+(D[n110]-D[n010])*bx10+(D[n101]-D[n001])*bx01+(D[n111]-D[n011])*bx11)*invDX;
+    const Dyx=((D[n100+1]-D[n000+1])*bx00+(D[n110+1]-D[n010+1])*bx10+(D[n101+1]-D[n001+1])*bx01+(D[n111+1]-D[n011+1])*bx11)*invDX;
+    const Dzx=((D[n100+2]-D[n000+2])*bx00+(D[n110+2]-D[n010+2])*bx10+(D[n101+2]-D[n001+2])*bx01+(D[n111+2]-D[n011+2])*bx11)*invDX;
+    const Dxy=((D[n010]-D[n000])*by00+(D[n110]-D[n100])*by10+(D[n011]-D[n001])*by01+(D[n111]-D[n101])*by11)*invDY;
+    const Dyy=((D[n010+1]-D[n000+1])*by00+(D[n110+1]-D[n100+1])*by10+(D[n011+1]-D[n001+1])*by01+(D[n111+1]-D[n101+1])*by11)*invDY;
+    const Dzy=((D[n010+2]-D[n000+2])*by00+(D[n110+2]-D[n100+2])*by10+(D[n011+2]-D[n001+2])*by01+(D[n111+2]-D[n101+2])*by11)*invDY;
+    const Dxz=((D[n001]-D[n000])*bz00+(D[n101]-D[n100])*bz10+(D[n011]-D[n010])*bz01+(D[n111]-D[n110])*bz11)*invDZ;
+    const Dyz=((D[n001+1]-D[n000+1])*bz00+(D[n101+1]-D[n100+1])*bz10+(D[n011+1]-D[n010+1])*bz01+(D[n111+1]-D[n110+1])*bz11)*invDZ;
+    const Dzz=((D[n001+2]-D[n000+2])*bz00+(D[n101+2]-D[n100+2])*bz10+(D[n011+2]-D[n010+2])*bz01+(D[n111+2]-D[n110+2])*bz11)*invDZ;
+    const f0x=1+Dxx,f0y=Dyx,f0z=Dzx,f1x=Dxy,f1y=1+Dyy,f1z=Dzy,f2x=Dxz,f2y=Dyz,f2z=1+Dzz;
+    const c0x=f1y*f2z-f1z*f2y,c0y=f1z*f2x-f1x*f2z,c0z=f1x*f2y-f1y*f2x;
+    const c1x=f2y*f0z-f2z*f0y,c1y=f2z*f0x-f2x*f0z,c1z=f2x*f0y-f2y*f0x;
+    const c2x=f0y*f1z-f0z*f1y,c2y=f0z*f1x-f0x*f1z,c2z=f0x*f1y-f0y*f1x;
+    const nx=origNor[k],ny=origNor[k+1],nz=origNor[k+2];
+    let ox=c0x*nx+c1x*ny+c2x*nz,oy=c0y*nx+c1y*ny+c2y*nz,oz=c0z*nx+c1z*ny+c2z*nz;
+    const ol=Math.hypot(ox,oy,oz)||1;naArr[k]=ox/ol;naArr[k+1]=oy/ol;naArr[k+2]=oz/ol;
+   }
+   const len=Math.hypot(dx,dy,dz);if(len>maxD)maxD=len;if(len>.008)moved++;
+  }
+  pos.needsUpdate=true;if(withNormals&&na)na.needsUpdate=true;
+ }
+ sb.maxDisp=maxD;sb.moved=moved;
+}
+function resetTrafficBody(a){
+ const sb=a.sb;if(!sb)return;
+ if(sb.targets){for(const t of sb.targets){t.geo.dispose();if(t.mesh.userData.baseGeo)t.mesh.geometry=t.mesh.userData.baseGeo;t.mesh.frustumCulled=true}sb.targets=null}
+ sb.P.fill(0);sb.E.fill(0);sb.V.fill(0);sb.F.fill(0);sb.D.fill(0);sb.broken.fill(0);sb.brokenCount=0;sb.awake=false;sb.quiet=0;sb.visTimer=0;sb.normFlip=false;sb.maxDisp=0;sb.moved=0;sb.age=0;
+ a.dmg=0;a.glassBroken=false;if(a.parts&&a.parts.glass){a.parts.glass.material=trafficGlassMat;a.parts.glass.visible=true}
+}
+const trafficHash=(n,s)=>{const x=Math.sin((n+1)*127.1+s*311.7)*43758.5453;return x-Math.floor(x)};
+let _tsbW=new Float32Array(1200);
+function trafficApplyMomentum(a,dvx,dvz,cx,cz){
+ a.kvx+=dvx;a.kvz+=dvz;
+ const L2=(a.halfL*2)*(a.halfL*2),W2=(a.halfW*2)*(a.halfW*2);
+ a.kyaw+=(dvx*(cz-a.z)-dvz*(cx-a.x))*12/(L2+W2);
+ a.kyaw=Math.max(-4.4,Math.min(4.4,a.kyaw));
+}
+function shatterTrafficGlass(a,cx,cz,pushWx,pushWz,relSpeed){
+ if(a.glassBroken||!a.parts.glass||relSpeed<7.2)return;
+ a.glassBroken=true;a.parts.glass.material=trafficGlassHoleMat;
+ const bb=new THREE.Box3().setFromBufferAttribute(a.parts.glass.geometry.attributes.position);if(!isFinite(bb.min.x))return;
+ const ca=Math.cos(a.yaw),sa=Math.sin(a.yaw),tvx=-Math.sin(a.yaw)*a.speed+a.kvx,tvz=-Math.cos(a.yaw)*a.speed+a.kvz;
+ const count=Math.min(22,Math.max(6,Math.round(5+relSpeed*.45)));
+ for(let i=0;i<count;i++){
+  const lx=bb.min.x+Math.random()*(bb.max.x-bb.min.x),ly=bb.min.y+Math.random()*(bb.max.y-bb.min.y),lz=bb.min.z+Math.random()*(bb.max.z-bb.min.z);
+  const wx=a.x+ca*lx+sa*lz,wz=a.z-sa*lx+ca*lz,wy=a.group.position.y+ly;
+  emitGlassShard(wx,Math.max(.16,wy),wz,tvx*.55+pushWx*(1.6+Math.random()*2.8)+(Math.random()-.5)*3,1.4+Math.random()*3.8+(ly>1.4?1.2:0),tvz*.55+pushWz*(1.6+Math.random()*2.8)+(Math.random()-.5)*3,.8+Math.random()*.8,.12+Math.random()*.18);
+ }
+ if(typeof playGlassBreakSound==='function')playGlassBreakSound();
+}
+function spawnTrafficDebris(x,y,z,color,count,dirx=0,dirz=0){
+ const paint=trafficPaintMat(color);
+ for(let i=0;i<count;i++){
+  if(debris.length>=72)break;
+  const m=new THREE.Mesh(debrisGeo,i%3===0?paint:debrisMats[i%3]);
+  m.position.set(x+(Math.random()-.5)*1.25,(y||1)+Math.random()*.6,z+(Math.random()-.5)*1.25);m.castShadow=false;
+  m.userData={vx:dirx*(1.8+Math.random()*4)+(Math.random()-.5)*7,vy:2+Math.random()*5.2,vz:dirz*(1.8+Math.random()*4)+(Math.random()-.5)*7,rx:(Math.random()-.5)*10,rz:(Math.random()-.5)*10,life:.65+Math.random()*.6,fromTraffic:true};
+  world.add(m);debris.push(m);
+ }
+}
+function detachTrafficWheel(a,i,cx,cz,pushWx,pushWz,relSpeed){
+ const w=a.wheels[i];if(!w||w.userData.detached)return;
+ const home=w.userData.home||{x:w.position.x,y:w.position.y,z:w.position.z};w.userData.home=home;
+ const ca=Math.cos(a.yaw),sa=Math.sin(a.yaw);
+ const wxp=a.x+ca*home.x+sa*home.z,wzp=a.z-sa*home.x+ca*home.z,wyp=a.group.position.y+home.y;
+ if(w.parent)w.parent.remove(w);world.add(w);w.position.set(wxp,wyp,wzp);w.rotation.set(0,0,0);w.userData.detached=true;
+ const tvx=-Math.sin(a.yaw)*a.speed+a.kvx,tvz=-Math.cos(a.yaw)*a.speed+a.kvz;
+ trafficLooseWheels.push({mesh:w,a,id:a.id,idx:i,vx:tvx+pushWx*(1.6+Math.random()*3)+(Math.random()-.5)*3.2,vy:2+Math.random()*3.8,vz:tvz+pushWz*(1.6+Math.random()*3)+(Math.random()-.5)*3.2,ax:(Math.random()-.5)*13,az:(Math.random()-.5)*13,spin:(Math.random()-.5)*10});
+}
+function trafficMaybeDetachWheels(a,cx,cz,relSpeed,pushWx,pushWz){
+ if(relSpeed<11)return;
+ const chance=Math.min(1,(relSpeed-8.5)/17);if(Math.random()>chance)return;
+ const ca=Math.cos(a.yaw),sa=Math.sin(a.yaw);let best=-1,bestD=1e9;
+ for(let i=0;i<4;i++){
+  const w=a.wheels[i];if(w.userData.detached)continue;const h=w.userData.home;
+  const wxp=a.x+ca*h.x+sa*h.z,wzp=a.z-sa*h.x+ca*h.z,d=Math.hypot(wxp-cx,wzp-cz);
+  if(d<bestD){bestD=d;best=i}
+ }
+ if(best>=0)detachTrafficWheel(a,best,cx,cz,pushWx,pushWz,relSpeed);
+}
+function trafficSoftImpact(a,cx,cz,pushWx,pushWz,relSpeed,tangentWx=0,tangentWz=0,hitY=1.05){
+ if(!a.sb||relSpeed<=.25)return;
+ const sb=a.sb;ensureTrafficDeform(a);
+ const lat=sb.lat,ca=Math.cos(a.yaw),sa=Math.sin(a.yaw);
+ let dxw=cx-a.x,dzw=cz-a.z,lx=ca*dxw-sa*dzw,lz=sa*dxw+ca*dzw;
+ let pux=ca*pushWx-sa*pushWz,puz=sa*pushWx+ca*pushWz;const pl=Math.hypot(pux,puz)||1;pux/=pl;puz/=pl;
+ const tux=ca*tangentWx-sa*tangentWz,tuz=sa*tangentWx+ca*tangentWz;
+ lx=Math.max(lat.x0-.25,Math.min(lat.x1+.25,lx));lz=Math.max(lat.z0-.25,Math.min(lat.z1+.25,lz));
+ const alongX=Math.abs(pux)>=Math.abs(puz),sigX=alongX?1.05:1.42,sigZ=alongX?1.42:1.05,sigY=1.0;
+ const invX2=1/(sigX*sigX),invY2=1/(sigY*sigY),invZ2=1/(sigZ*sigZ),R=lat.rest;
+ if(_tsbW.length<lat.n)_tsbW=new Float32Array(lat.n*2);
+ sb.seed=(sb.seed*1.73+2.41)%97.3;
+ let maxW=0;
+ for(let n=0;n<lat.n;n++){const o=n*3,dx=R[o]-lx,dy=(R[o+1]-hitY)*.9,dz=R[o+2]-lz,w=Math.exp(-(dx*dx*invX2+dy*dy*invY2+dz*dz*invZ2));_tsbW[n]=w;if(w>maxW)maxW=w}
+ if(maxW<1e-5)return;
+ const imp=Math.min(34,relSpeed*.72+1.5),tangScale=Math.min(9,Math.hypot(tux,tuz)*.24);
+ for(let n=0;n<lat.n;n++){
+  const core=_tsbW[n]/maxW;if(core<.012)continue;
+  const o=n*3,h=trafficHash(n,sb.seed),amp=imp*core*(.8+.35*h);
+  sb.V[o]+=pux*amp+tux*tangScale*core;
+  sb.V[o+1]+=(h-.5)*amp*.12+Math.max(0,(R[o+1]-hitY))*amp*.07;
+  sb.V[o+2]+=puz*amp+tuz*tangScale*core;
+ }
+ sb.awake=true;sb.quiet=0;sb.visTimer=0;sb.age=0;
+ if(relSpeed>8.2)shatterTrafficGlass(a,cx,cz,pushWx,pushWz,relSpeed);
+ if(relSpeed>3.2)spawnTrafficDebris(cx,hitY,cz,a.color,Math.min(9,Math.max(1,Math.round(relSpeed*.28))),pushWx,pushWz);
+ trafficMaybeDetachWheels(a,cx,cz,relSpeed,pushWx,pushWz);
+}
+function stepTrafficBody(a,dt){
+ const sb=a.sb;if(!sb||!sb.awake)return;
+ const lat=sb.lat,n=lat.n,B=lat.B,bi=lat.bi,bj=lat.bj,bdir=lat.bdir,bw=lat.bw,bth=lat.bth;
+ const P=sb.P,E=sb.E,V=sb.V,F=sb.F,br=sb.broken,sub=dt>.0125?3:2,h=dt/sub;
+ for(let s=0;s<sub;s++){
+  F.fill(0);
+  for(let i=0;i<n;i++){const o=i*3;F[o]+=-TSB_HOME_K*E[o]-TSB_HOME_D*V[o];F[o+1]+=-TSB_HOME_K*E[o+1]-TSB_HOME_D*V[o+1];F[o+2]+=-TSB_HOME_K*E[o+2]-TSB_HOME_D*V[o+2]}
+  for(let b=0;b<B;b++){
+   if(br[b])continue;
+   const i=bi[b]*3,j=bj[b]*3,o=b*3,dx=bdir[o],dy=bdir[o+1],dz=bdir[o+2];
+   const rel=(E[j]-E[i])*dx+(E[j+1]-E[i+1])*dy+(E[j+2]-E[i+2])*dz;
+   const relv=(V[j]-V[i])*dx+(V[j+1]-V[i+1])*dy+(V[j+2]-V[i+2])*dz;
+   const f=(TSB_BEAM_K*rel+TSB_BEAM_D*relv)*bw[b];
+   F[i]+=f*dx;F[i+1]+=f*dy;F[i+2]+=f*dz;F[j]-=f*dx;F[j+1]-=f*dy;F[j+2]-=f*dz;
+  }
+  for(let i=0;i<n;i++){
+   const o=i*3;
+   let vx=V[o]+F[o]*h,vy=V[o+1]+F[o+1]*h,vz=V[o+2]+F[o+2]*h;
+   const vl=Math.hypot(vx,vy,vz);if(vl>38){const k=38/vl;vx*=k;vy*=k;vz*=k}
+   V[o]=vx;V[o+1]=vy;V[o+2]=vz;
+   let ex=E[o]+vx*h,ey=E[o+1]+vy*h,ez=E[o+2]+vz*h;
+   const len=Math.hypot(ex,ey,ez);
+   if(len>TSB_YIELD){
+    const move=Math.min(len-TSB_YIELD,TSB_YIELD_RATE*h),k=move/len;
+    P[o]+=ex*k;P[o+1]+=ey*k;P[o+2]+=ez*k;ex-=ex*k;ey-=ey*k;ez-=ez*k;
+   }
+   const pl=Math.hypot(P[o],P[o+1],P[o+2]);if(pl>TSB_PLASTIC_MAX){const k=TSB_PLASTIC_MAX/pl;P[o]*=k;P[o+1]*=k;P[o+2]*=k}
+   const el=Math.hypot(ex,ey,ez);if(el>TSB_ELASTIC_MAX){const k=TSB_ELASTIC_MAX/el;ex*=k;ey*=k;ez*=k;V[o]*=.55;V[o+1]*=.55;V[o+2]*=.55}
+   E[o]=ex;E[o+1]=ey;E[o+2]=ez;
+  }
+  for(let b=0;b<B;b++){
+   if(br[b])continue;
+   const i=bi[b]*3,j=bj[b]*3,o=b*3,dx=bdir[o],dy=bdir[o+1],dz=bdir[o+2];
+   const tot=(P[j]+E[j]-P[i]-E[i])*dx+(P[j+1]+E[j+1]-P[i+1]-E[i+1])*dy+(P[j+2]+E[j+2]-P[i+2]-E[i+2])*dz;
+   const th=bth[b];if(tot>th||tot<-th*1.25){br[b]=1;sb.brokenCount++}
+  }
+ }
+ let maxE=0,maxV=0;
+ for(let i=0;i<n*3;i+=3){const e=Math.hypot(E[i],E[i+1],E[i+2]);if(e>maxE)maxE=e;const v=Math.hypot(V[i],V[i+1],V[i+2]);if(v>maxV)maxV=v}
+ sb.age+=dt;sb.visTimer-=dt;let normals=false;if(sb.visTimer<=0){sb.visTimer=.05;sb.normFlip=!sb.normFlip;normals=true}
+ applyTrafficDeformFn(a,normals);
+ if(maxE<.002&&maxV<.02){sb.quiet+=dt;if(sb.quiet>.6){E.fill(0);V.fill(0);sb.awake=false;applyTrafficDeformFn(a,true)}}else sb.quiet=0;
+}
+function clearTrafficDebris(){
+ for(let i=debris.length-1;i>=0;i--){const m=debris[i];if(m.userData&&m.userData.fromTraffic){world.remove(m);debris.splice(i,1)}}
+}
+function restoreTrafficWheels(a){
+ for(const w of a.wheels){
+  if(!w.userData.detached)continue;
+  const li=trafficLooseWheels.findIndex(lw=>lw.mesh===w);if(li>=0)trafficLooseWheels.splice(li,1);
+  if(w.parent)w.parent.remove(w);a.group.add(w);const h=w.userData.home;w.position.set(h.x,h.y,h.z);w.rotation.set(0,0,0);w.userData.detached=false;
+ }
+}
+function clearTrafficWheels(){
+ for(const lw of trafficLooseWheels)world.remove(lw.mesh);
+ trafficLooseWheels.length=0;
+ for(const a of traffic)restoreTrafficWheels(a);
+}
+function updateTrafficLooseWheels(dt){
+ for(const lw of trafficLooseWheels){
+  const m=lw.mesh,r=lw.a.wheelR;
+  lw.vy-=15*dt;m.position.x+=lw.vx*dt;m.position.y+=lw.vy*dt;m.position.z+=lw.vz*dt;
+  if(m.position.y<r){m.position.y=r;if(lw.vy<0){if(-lw.vy>1.8)lw.vy=-lw.vy*.32;else lw.vy=0}const f=Math.exp(-3.8*dt);lw.vx*=f;lw.vz*=f;lw.ax*=Math.exp(-2.2*dt);lw.az*=Math.exp(-2.2*dt)}
+  m.rotation.x+=lw.ax*dt;m.rotation.z+=lw.az*dt;
+  if(m.position.x<WALL_LEFT+1||m.position.x>WALL_RIGHT-1){lw.vx*=-.35;m.position.x=Math.max(WALL_LEFT+1,Math.min(WALL_RIGHT-1,m.position.x))}
+  if(m.position.z<WALL_BOTTOM+1||m.position.z>WALL_TOP-1){lw.vz*=-.35;m.position.z=Math.max(WALL_BOTTOM+1,Math.min(WALL_TOP-1,m.position.z))}
+ }
+}
+function trafficSolidsCollide(a){
+ const R=a.halfW*.82,off=a.halfL*.6,fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw);
+ const cs=[[a.x+fx*off,a.z+fz*off],[a.x,a.z],[a.x-fx*off,a.z-fz*off]];
+ for(const s of solids){
+  if(Math.abs(s.x-a.x)>a.halfL+s.w*.5+2||Math.abs(s.z-a.z)>a.halfL+s.d*.5+2)continue;
+  const minX=s.x-s.w/2,maxX=s.x+s.w/2,minZ=s.z-s.d/2,maxZ=s.z+s.d/2;
+  for(const c of cs){
+   const qx=Math.max(minX,Math.min(maxX,c[0])),qz=Math.max(minZ,Math.min(maxZ,c[1]));
+   let dx=c[0]-qx,dz=c[1]-qz,dist=Math.hypot(dx,dz),nx,nz,pen;
+   if(dist>.0001){if(dist>=R)continue;nx=dx/dist;nz=dz/dist;pen=R-dist}
+   else{const dl=c[0]-minX,dr=maxX-c[0],dt=c[1]-minZ,db=maxZ-c[1],mn=Math.min(dl,dr,dt,db);if(mn===dl){nx=-1;nz=0;pen=R+dl}else if(mn===dr){nx=1;nz=0;pen=R+dr}else if(mn===dt){nx=0;nz=-1;pen=R+dt}else{nx=0;nz=1;pen=R+db}}
+   a.x+=nx*pen;a.z+=nz*pen;
+   const vx=fx*a.speed+a.kvx,vz=fz*a.speed+a.kvz,vn=vx*nx+vz*nz;
+   if(vn<0){const closing=-vn,dn=fx*nx+fz*nz;
+    a.speed*=Math.sqrt(Math.max(0,1-dn*dn));
+    a.kvx-=nx*1.16*vn;a.kvz-=nz*1.16*vn;a.kvx*=.82;a.kvz*=.82;a.kyaw*=.62;
+    if(closing>2.2&&a.cool<=0){a.cool=.5;a.hitCount++;a.stun=Math.max(a.stun,.7);a.heaveVel-=Math.min(2.4,closing*.05);a.dmg=Math.min(100,a.dmg+closing*1.1);
+     trafficSoftImpact(a,c[0]-nx*R*1.1,c[1]-nz*R*1.1,nx,nz,closing,vx-vn*nx,vz-vn*nz,1.0);spawnTrafficDebris(c[0],1.0,c[1],0x8f9597,Math.min(6,Math.round(closing*.25)+1),nx,nz);
+     if(a.road==='city')a.recoverT=1.6}
+   }
+  }
+ }
+}
 function makeTrafficCar(def,id){
  const D=TRAFFIC_TYPE_DEFS[def.type],geos=trafficGeosFor(def.type),W=D.W,L=D.L;
  const g=new THREE.Group();g.name='AI_TRAFFIC_'+id;
+ // Shell (deformable bodywork) is a child group so suspension bounce/tilt moves the body without lifting the wheels.
+ const shell=new THREE.Group();shell.name='AI_TRAFFIC_SHELL_'+id;g.add(shell);
  const paint=trafficPaintMat(def.color);
- const body=new THREE.Mesh(geos.body,paint);body.castShadow=true;body.receiveShadow=false;g.add(body);
- const glass=new THREE.Mesh(geos.glass,trafficGlassMat);g.add(glass);
- const trim=new THREE.Mesh(geos.trim,trafficTrimMat);g.add(trim);
- const head=new THREE.Mesh(geos.head,trafficHeadMat);g.add(head);
- const tail=new THREE.Mesh(geos.tail,trafficTailMat);g.add(tail);
+ const body=new THREE.Mesh(geos.body,paint);body.castShadow=true;body.receiveShadow=false;shell.add(body);
+ const glass=new THREE.Mesh(geos.glass,trafficGlassMat);shell.add(glass);
+ const trim=new THREE.Mesh(geos.trim,trafficTrimMat);shell.add(trim);
+ const head=new THREE.Mesh(geos.head,trafficHeadMat);shell.add(head);
+ const tail=new THREE.Mesh(geos.tail,trafficTailMat);shell.add(tail);
+ const parts={body,glass,trim,head,tail,taxiSign:null};
+ for(const m of [body,glass,trim,head,tail])m.userData.baseGeo=m.geometry;
  if(def.type==='van'&&def.extraGlass){/* van cargo rear windows are added as boxes below */}
- if(def.taxi){const sign=new THREE.Mesh(new THREE.BoxGeometry(1.05,.28,.42),trafficTaxiSignMat);sign.position.set(0,2.68,-.2);g.add(sign)}
+ if(def.taxi){const sign=new THREE.Mesh(new THREE.BoxGeometry(1.05,.28,.42),trafficTaxiSignMat);sign.position.set(0,2.68,-.2);shell.add(sign);sign.userData.baseGeo=sign.geometry;parts.taxiSign=sign}
  const wg=trafficWheelGeo(D),wheels=[],wx=W/2-.16,wz=L*.31;
  for(const [sx,sz] of [[-1,-1],[1,-1],[-1,1],[1,1]]){
-  const wm=new THREE.Mesh(wg,[trafficTireMat,trafficHubMat,trafficHubMat]);wm.position.set(sx*wx,D.wheelR,sz*wz);g.add(wm);wheels.push(wm);
+  const wm=new THREE.Mesh(wg,[trafficTireMat,trafficHubMat,trafficHubMat]);wm.position.set(sx*wx,D.wheelR,sz*wz);wm.userData.home={x:sx*wx,y:D.wheelR,z:sz*wz};wm.userData.detached=false;g.add(wm);wheels.push(wm);
  }
  world.add(g);
- return {group:g,wheels,wheelR:D.wheelR,halfW:W*.5,halfL:L*.5};
+ return {group:g,shell,parts,wheels,wheelR:D.wheelR,halfW:W*.5,halfL:L*.5};
 }
 function trafficRouteLoop(corners,fillet=5){
  const out=[],n=corners.length;
@@ -1589,8 +1908,10 @@ function addTrafficDef(def,id){
  const parts=makeTrafficCar(def,id);
  const a={id,type:def.type,color:def.color,colorHex:def.color.toString(16),taxi:!!def.taxi,routeName:def.route||'motorway',
   road:def.route?'city':'motorway',routeKey:def.route||null,dir:def.dir||-1,laneX:def.laneX||0,startZ:def.z||0,
-  wp:0,x:0,z:0,yaw:0,speed:def.speed||10,baseSpeed:def.speed||10,hitCount:0,cool:0,wheelSpin:0,
-  group:parts.group,wheels:parts.wheels,wheelR:parts.wheelR,halfW:parts.halfW,halfL:parts.halfL};
+  wp:0,x:0,z:0,yaw:0,speed:def.speed||10,baseSpeed:def.speed||10,origSpeed:def.speed||10,hitCount:0,cool:0,wheelSpin:0,
+  group:parts.group,shell:parts.shell,parts:parts.parts,wheels:parts.wheels,wheelR:parts.wheelR,halfW:parts.halfW,halfL:parts.halfL,
+  kvx:0,kvz:0,kyaw:0,stun:0,heave:0,heaveVel:0,tilt:0,tiltVel:0,roll:0,rollVel:0,dmg:0,glassBroken:false,recoverT:0,
+  sb:makeTrafficSoftState(def.type)};
  traffic.push(a);return a;
 }
 function placeTrafficOnRoute(a,routeName,wp){
@@ -1620,8 +1941,12 @@ addTrafficDef({type:'sedan',color:0xb32624,route:null,dir:1,laneX:411,z:-170,spe
 addTrafficDef({type:'hatch',color:0xc7ccd0,route:null,dir:1,laneX:424,z:-1240,speed:23},12);
 const TRAFFIC_START_INDEX={1:0,2:3,3:2,4:6,5:1,6:5,7:3,8:7};
 function resetTraffic(){
+ clearTrafficDebris();clearTrafficWheels();
  for(const a of traffic){
-  a.hitCount=0;a.cool=0;a.wheelSpin=0;a.speed=a.baseSpeed;
+  a.hitCount=0;a.cool=0;a.wheelSpin=0;a.baseSpeed=a.origSpeed;a.speed=a.baseSpeed;
+  a.kvx=0;a.kvz=0;a.kyaw=0;a.stun=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.recoverT=0;
+  resetTrafficBody(a);
+  if(a.shell){a.shell.position.set(0,0,0);a.shell.rotation.set(0,0,0)}
   if(a.road==='city')placeTrafficOnRoute(a,a.routeKey,TRAFFIC_START_INDEX[a.id]??0);
   else placeMotorwayTraffic(a);
   a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0);
@@ -1637,57 +1962,68 @@ function trafficCircles(x,z,yaw,halfW,halfL,out){
 }
 function updateTraffic(dt){
  const pFx=-Math.sin(car.a),pFz=-Math.cos(car.a);
+ // 1) AI steering, drive speed, collision inertia and suspension
  for(const a of traffic){
-  const spPrev=a.speed;
+  const stunned=a.stun>0;
+  if(stunned)a.stun=Math.max(0,a.stun-dt);
   if(a.road==='city'){
    const r=TRAFFIC_ROUTES[a.routeKey],n=r.length;
    let nxt=r[(a.wp+1)%n],dx=nxt[0]-a.x,dz=nxt[1]-a.z,dist=Math.hypot(dx,dz);
-   if(dist<2.3){a.wp=(a.wp+1)%n;nxt=r[(a.wp+1)%n];dx=nxt[0]-a.x;dz=nxt[1]-a.z;dist=Math.hypot(dx,dz)}
+   if(dist<2.3&&!stunned){a.wp=(a.wp+1)%n;nxt=r[(a.wp+1)%n];dx=nxt[0]-a.x;dz=nxt[1]-a.z;dist=Math.hypot(dx,dz)}
    const want=Math.atan2(-dx,-dz),diff=trafficNormAngle(want-a.yaw);
-   let target=a.baseSpeed,ad=Math.abs(diff);
-   if(ad>.2)target*=Math.max(.34,1-ad*.72);
-   // Look one segment ahead to slow for tight corners.
-   const nn=r[(a.wp+2)%n],ndx=nn[0]-nxt[0],ndz=nn[1]-nxt[1],nAng=Math.atan2(-ndx,-ndz),turn=Math.abs(trafficNormAngle(nAng-want));
-   if(turn>.5&&dist<9)target=Math.min(target,6.2);
-   // Yield to the player and slower traffic ahead.
-   const fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw),rx=-fz,rz=fx;
-   const pdx=car.x-a.x,pdz=car.z-a.z,pF=pdx*fx+pdz*fz,pL=Math.abs(pdx*rx+pdz*rz);
-   if(pF>0&&pF<11&&pL<3.5)target=Math.min(target,1.2);
-   for(const o of traffic){if(o===a)continue;const odx=o.x-a.x,odz=o.z-a.z,of=odx*fx+odz*fz;if(of<=0||of>10)continue;const ol=Math.abs(odx*rx+odz*rz);if(ol<2.35&&o.speed<a.speed+.5)target=Math.min(target,Math.max(0,o.speed*.78))}
-   const turnRate=2.55;
-   a.yaw+=Math.max(-turnRate*dt,Math.min(turnRate*dt,diff));
-   const acc=a.speed<target?4.2:9.5;
-   a.speed+=Math.max(-acc*dt,Math.min(acc*dt,target-a.speed));
-   if(a.speed<.02)a.speed=0;
-   a.x+=-Math.sin(a.yaw)*a.speed*dt;a.z+=-Math.cos(a.yaw)*a.speed*dt;
-  }else{
-   let target=a.baseSpeed;
-   const fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw),rx=-fz,rz=fx;
-   const pdx=car.x-a.x,pdz=car.z-a.z,pF=pdx*fx+pdz*fz,pL=Math.abs(pdx*rx+pdz*rz);
-   if(pF>0&&pF<15&&pL<3.8&&car.vz*fz+car.vx*fx<4)target=Math.min(target,2.0);
-   for(const o of traffic){if(o===a||o.road!=='motorway'||o.dir!==a.dir)continue;const odx=o.x-a.x,odz=o.z-a.z,of=odx*fx+odz*fz;if(of>0&&of<15){target=Math.min(target,Math.max(0,o.speed-1.5))}}
-   const acc=a.speed<target?3.8:10;
-   a.speed+=Math.max(-acc*dt,Math.min(acc*dt,target-a.speed));
-   a.z+=a.dir*a.speed*dt;
+   let target=stunned?0:a.baseSpeed;
+   if(!stunned){
+    const ad=Math.abs(diff);if(ad>.2)target*=Math.max(.34,1-ad*.72);
+    const nn=r[(a.wp+2)%n],ndx=nn[0]-nxt[0],ndz=nn[1]-nxt[1],nAng=Math.atan2(-ndx,-ndz),turn=Math.abs(trafficNormAngle(nAng-want));
+    if(turn>.5&&dist<9)target=Math.min(target,6.2);
+    const fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw),rx=-fz,rz=fx;
+    const pdx=car.x-a.x,pdz=car.z-a.z,pF=pdx*fx+pdz*fz,pL=Math.abs(pdx*rx+pdz*rz);
+    if(pF>0&&pF<11&&pL<3.5)target=Math.min(target,1.2);
+    for(const o of traffic){if(o===a)continue;const odx=o.x-a.x,odz=o.z-a.z,of=odx*fx+odz*fz;if(of<=0||of>10)continue;const ol=Math.abs(odx*rx+odz*rz);if(ol<2.35&&o.speed<a.speed+.5)target=Math.min(target,Math.max(0,o.speed*.78))}
+    const turnRate=2.55;a.yaw+=Math.max(-turnRate*dt,Math.min(turnRate*dt,diff));
+   }
+   const acc=a.speed<target?4.2:9.5;a.speed+=Math.max(-acc*dt,Math.min(acc*dt,target-a.speed));if(a.speed<.02)a.speed=0;
+   a.yaw+=a.kyaw*dt;
+   a.x+=-Math.sin(a.yaw)*a.speed*dt+a.kvx*dt;a.z+=-Math.cos(a.yaw)*a.speed*dt+a.kvz*dt;
+  } else {
+   let target=stunned?0:a.baseSpeed;
+   if(!stunned){
+    const fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw),rx=-fz,rz=fx;
+    const pdx=car.x-a.x,pdz=car.z-a.z,pF=pdx*fx+pdz*fz,pL=Math.abs(pdx*rx+pdz*rz);
+    if(pF>0&&pF<15&&pL<3.8&&car.vz*fz+car.vx*fx<4)target=Math.min(target,2.0);
+    for(const o of traffic){if(o===a||o.road!=='motorway'||o.dir!==a.dir)continue;const odx=o.x-a.x,odz=o.z-a.z,of=odx*fx+odz*fz;if(of>0&&of<15)target=Math.min(target,Math.max(0,o.speed-1.5))}
+    const want=a.dir<0?0:Math.PI,da=trafficNormAngle(want-a.yaw),mt=2.2*dt;a.yaw+=Math.max(-mt,Math.min(mt,da));
+   }
+   const acc=a.speed<target?3.8:10;a.speed+=Math.max(-acc*dt,Math.min(acc*dt,target-a.speed));if(a.speed<.02)a.speed=0;
+   a.yaw+=a.kyaw*dt;
+   const wantYaw=a.dir<0?0:Math.PI,aligned=Math.abs(trafficNormAngle(wantYaw-a.yaw))<.3;
+   if(!stunned&&aligned){a.x+=-Math.sin(a.yaw)*a.speed*dt+a.kvx*dt;a.z+=-Math.cos(a.yaw)*a.speed*dt+a.kvz*dt}
+   else{a.x+=a.kvx*dt;a.z+=a.kvz*dt}
+   if(!stunned)a.x+=(a.laneX-a.x)*Math.min(1,dt*.85);
    if(a.dir<0&&a.z<motorway.zMin+10)a.z=motorway.zMax-10;
    else if(a.dir>0&&a.z>motorway.zMax-10)a.z=motorway.zMin+10;
   }
-  if(a.cool>0)a.cool=Math.max(0,a.cool-dt);
-  a.wheelSpin-=a.speed*dt/a.wheelR;
-  for(const w of a.wheels)w.rotation.x=a.wheelSpin;
-  a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0);
- }
- // AI-to-AI soft separation so crossing routes never stack cars on top of each other.
- for(let i=0;i<traffic.length;i++)for(let j=i+1;j<traffic.length;j++){
-  const a=traffic[i],b=traffic[j];if(a.road!==b.road)continue;
-  if(Math.abs(a.x-b.x)>7||Math.abs(a.z-b.z)>11)continue;
-  trafficCircles(a.x,a.z,a.yaw,a.halfW*.86,a.halfL*.9,_tcA);trafficCircles(b.x,b.z,b.yaw,b.halfW*.86,b.halfL*.9,_tcB);
-  for(let ia=0;ia<3;ia++)for(let ib=0;ib<3;ib++){
-   const ca=_tcA[ia],cb=_tcB[ib],dx=cb.x-ca.x,dz=cb.z-ca.z,rr=ca.r+cb.r,d=Math.hypot(dx,dz);
-   if(d<rr&&d>.001){const nx=dx/d,nz=dz/d,push=(rr-d)*.5;a.x-=nx*push;a.z-=nz*push;b.x+=nx*push;b.z+=nz*push;if(a.speed>b.speed*1.05)a.speed*=.9;else b.speed*=.9}
+  if(a.stun>0){
+   const kd=Math.exp(-1.9*dt);a.kvx*=kd;a.kvz*=kd;a.kyaw*=Math.exp(-1.05*dt);
+  } else {
+   const kd=Math.exp(-3.5*dt);a.kvx*=kd;a.kvz*=kd;a.kyaw*=Math.exp(-3.6*dt);
   }
+  if(Math.hypot(a.kvx,a.kvz)<.025){a.kvx=0;a.kvz=0}
+  if(Math.abs(a.kyaw)<.012)a.kyaw=0;
+  const wr=a.halfW*.92;
+  if(a.x<WALL_LEFT+wr+.7){a.x=WALL_LEFT+wr+.7;if(a.kvx<0)a.kvx*=-.24}
+  if(a.x>WALL_RIGHT-wr-.7){a.x=WALL_RIGHT-wr-.7;if(a.kvx>0)a.kvx*=-.24}
+  if(a.z<WALL_BOTTOM+wr+.7){a.z=WALL_BOTTOM+wr+.7;if(a.kvz<0)a.kvz*=-.24}
+  if(a.z>WALL_TOP-wr-.7){a.z=WALL_TOP-wr-.7;if(a.kvz>0)a.kvz*=-.24}
+  a.heaveVel+=(-150*a.heave-12*a.heaveVel)*dt;a.heave+=a.heaveVel*dt;
+  a.tiltVel+=(-130*a.tilt-11*a.tiltVel)*dt;a.tilt+=a.tiltVel*dt;
+  a.rollVel+=(-120*a.roll-10*a.rollVel)*dt;a.roll+=a.rollVel*dt;
+  if(Math.abs(a.heave)<.0005&&Math.abs(a.heaveVel)<.002){a.heave=0;a.heaveVel=0}
+  if(Math.abs(a.tilt)<.0005&&Math.abs(a.tiltVel)<.002){a.tilt=0;a.tiltVel=0}
+  if(Math.abs(a.roll)<.0005&&Math.abs(a.rollVel)<.002){a.roll=0;a.rollVel=0}
+  if(a.cool>0)a.cool=Math.max(0,a.cool-dt);
  }
- // Player vs traffic — OBB approximation with three circles per vehicle, then reuse the game's crash reaction.
+ // 2) Player vs traffic — circle-pair contact, momentum transfer into traffic rigid/soft body and player crash response.
  let best=null,bestOverlap=0;
  const pcx=car.x,pcz=car.z,pa=car.a;
  trafficCircles(pcx,pcz,pa,CAR_HALF_W*.95,CAR_HALF_L*.95,_tcA);
@@ -1696,20 +2032,85 @@ function updateTraffic(dt){
   trafficCircles(a.x,a.z,a.yaw,a.halfW*.9,a.halfL*.92,_tcB);
   for(let i=0;i<3;i++)for(let j=0;j<3;j++){
    const cp=_tcA[i],ca=_tcB[j],dx=cp.x-ca.x,dz=cp.z-ca.z,rr=cp.r+ca.r,d=Math.hypot(dx,dz);
-   if(d<rr&&d>.001){const ov=rr-d;if(ov>bestOverlap){bestOverlap=ov;best={a,nx:dx/d,nz:dz/d,ov}}}
+   if(d<rr&&d>.001){const ov=rr-d;if(ov>bestOverlap){bestOverlap=ov;best={a,nx:dx/d,nz:dz/d,ov,cx:ca.x+dx/d*ca.r*.92,cz:ca.z+dz/d*ca.r*.92}}}
   }
  }
  if(best){
-  const a=best.a,tvx=-Math.sin(a.yaw)*a.speed,tvz=-Math.cos(a.yaw)*a.speed,relVn=(car.vx-tvx)*best.nx+(car.vz-tvz)*best.nz;
+  const a=best.a,tvx=-Math.sin(a.yaw)*a.speed+a.kvx,tvz=-Math.cos(a.yaw)*a.speed+a.kvz;
+  const relVn=(car.vx-tvx)*best.nx+(car.vz-tvz)*best.nz;
   if(relVn<-0.15){
    const cooling=a.cool>0;if(!cooling){a.hitCount++;a.cool=.55}
+   const speedIn=-relVn,pvx=car.vx,pvz=car.vz;
+   const massT=a.type==='van'?1900:a.type==='hatch'?1150:1450,massP=1600;
+   const j=Math.min(38,speedIn)*massP/(massP+massT)*1.08;
+   const tx_=-best.nx,tz_=-best.nz;
+   trafficApplyMomentum(a,tx_*j,tz_*j,best.cx,best.cz);
    a.speed*=.22;
+   a.stun=Math.max(a.stun,.55+Math.min(3.2,speedIn*.1));
+   a.heaveVel-=Math.min(3.0,speedIn*.055);
+   a.rollVel+=(best.cz>a.z?1:-1)*Math.min(3.6,speedIn*.08);
+   a.tiltVel+=(best.cx>a.x?1:-1)*Math.min(2.2,speedIn*.04);
+   a.dmg=Math.min(100,a.dmg+speedIn*1.15);
    collide(best.nx,best.nz,car.x-a.x,car.z-a.z,a,cooling?1:0,relVn);
-  }else a.speed*=.35;
-  // push traffic car out of the player's footprint so meshes do not intersect
-  a.x-=best.nx*best.ov*.72;a.z-=best.nz*best.ov*.72;a.group.position.set(a.x,.03,a.z);
+   if(!cooling){
+    const pvtvx=pvx-tvx,pvtvz=pvz-tvz,vnC=pvtvx*best.nx+pvtvz*best.nz;
+    trafficSoftImpact(a,best.cx,best.cz,tx_,tz_,speedIn,pvtvx-vnC*best.nx,pvtvz-vnC*best.nz,1.05);
+   }
+  } else a.speed*=.35;
+  a.x-=best.nx*best.ov*.72;a.z-=best.nz*best.ov*.72;
  }
+ // 3) Traffic vs buildings and AI-to-AI soft contacts.
+ for(const a of traffic)trafficSolidsCollide(a);
+ for(let i=0;i<traffic.length;i++)for(let j=i+1;j<traffic.length;j++){
+  const a=traffic[i],b=traffic[j];
+  if(Math.abs(a.x-b.x)>9||Math.abs(a.z-b.z)>13)continue;
+  trafficCircles(a.x,a.z,a.yaw,a.halfW*.86,a.halfL*.9,_tcA);
+  trafficCircles(b.x,b.z,b.yaw,b.halfW*.86,b.halfL*.9,_tcB);
+  let pairHit=false;
+  for(let ia=0;ia<3;ia++)for(let ib=0;ib<3;ib++){
+   const ca=_tcA[ia],cb=_tcB[ib],dx=cb.x-ca.x,dz=cb.z-ca.z,rr=ca.r+cb.r,d=Math.hypot(dx,dz);
+   if(!(d<rr&&d>.001))continue;
+   const nx=dx/d,nz=dz/d,push=(rr-d)*.5;
+   a.x-=nx*push;a.z-=nz*push;b.x+=nx*push;b.z+=nz*push;
+   if(pairHit)continue;
+   const avx=-Math.sin(a.yaw)*a.speed+a.kvx,avz=-Math.cos(a.yaw)*a.speed+a.kvz;
+   const bvx=-Math.sin(b.yaw)*b.speed+b.kvx,bvz=-Math.cos(b.yaw)*b.speed+b.kvz;
+   const rv=(bvx-avx)*nx+(bvz-avz)*nz;
+   if(rv<-.35){
+    pairHit=true;
+    if(a.cool<=0&&b.cool<=0){
+     const ma=a.type==='van'?1900:a.type==='hatch'?1150:1450,mb=b.type==='van'?1900:b.type==='hatch'?1150:1450;
+     const jimp=-1.12*rv/(1/ma+1/mb);
+     const cax=ca.x+nx*ca.r*.9,caz=ca.z+nz*ca.r*.9,cbx=cb.x-nx*cb.r*.9,cbz=cb.z-nz*cb.r*.9;
+     trafficApplyMomentum(a,-nx*jimp/ma,-nz*jimp/ma,cax,caz);
+     trafficApplyMomentum(b,nx*jimp/mb,nz*jimp/mb,cbx,cbz);
+     const close=-rv;
+     a.speed*=.45;b.speed*=.45;a.stun=Math.max(a.stun,.5+Math.min(2.4,close*.1));b.stun=Math.max(b.stun,.5+Math.min(2.4,close*.1));
+     a.cool=.42;b.cool=.42;a.hitCount++;b.hitCount++;
+     a.dmg=Math.min(100,a.dmg+close*1.1);b.dmg=Math.min(100,b.dmg+close*1.1);
+     a.heaveVel-=Math.min(2.2,close*.04);b.heaveVel-=Math.min(2.2,close*.04);
+     a.rollVel-=nx*Math.min(2.6,close*.06);b.rollVel+=nx*Math.min(2.6,close*.06);
+     trafficSoftImpact(a,cax,caz,-nx,-nz,Math.min(24,close*.75),0,0,1.0);
+     trafficSoftImpact(b,cbx,cbz,nx,nz,Math.min(24,close*.75),0,0,1.0);
+    }
+   }
+  }
+ }
+ // 4) Commit transforms, wheel spin and step every awake soft body.
+ for(const a of traffic){
+  // A city car knocked off its loop can get trapped against buildings; once its stun ends it rejoins its route.
+  if(a.recoverT>0&&a.stun<=0){a.recoverT-=dt;if(a.recoverT<=0&&a.road==='city'){
+   placeTrafficOnRoute(a,a.routeKey,a.wp);a.kvx=0;a.kvz=0;a.kyaw=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.cool=0;a.dmg=0;restoreTrafficWheels(a);resetTrafficBody(a);
+  }}
+  a.wheelSpin-=a.speed*dt/a.wheelR;
+  for(const w of a.wheels)if(!w.userData.detached)w.rotation.x=a.wheelSpin;
+  if(a.shell){a.shell.position.y=Math.max(-.12,Math.min(.24,a.heave));a.shell.rotation.set(Math.max(-.12,Math.min(.12,a.tilt)),0,Math.max(-.14,Math.min(.14,a.roll)))}
+  a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0);
+  stepTrafficBody(a,dt);
+ }
+ updateTrafficLooseWheels(dt);
 }
+
 resetTraffic();
 
 let wallCool=0;
@@ -2325,10 +2726,11 @@ Object.assign(window.__lab,{
  restartEngine,
  shatterGlass(){return shatterGlassKinds(GLASS_EVERY)},
  resetTraffic(){resetTraffic();return traffic.length},
- placeTraffic(id,routeName,wp=0){const a=traffic.find(t=>t.id===id);if(!a)return false;if(routeName&&TRAFFIC_ROUTES[routeName]){a.road='city';placeTrafficOnRoute(a,routeName,wp);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0)}return true}
+ placeTraffic(id,routeName,wp=0){const a=traffic.find(t=>t.id===id);if(!a)return false;if(routeName&&TRAFFIC_ROUTES[routeName]){a.road='city';a.kvx=a.kvz=a.kyaw=a.stun=0;placeTrafficOnRoute(a,routeName,wp);resetTrafficBody(a);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0)}return true},
+ setTrafficState(id,x,z,yaw=0,speed=0,stun=0){const a=traffic.find(t=>t.id===id);if(!a)return false;a.x=+x;a.z=+z;a.yaw=+yaw;a.speed=+speed;a.baseSpeed=+speed;a.stun=+stun;a.kvx=0;a.kvz=0;a.kyaw=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.recoverT=0;restoreTrafficWheels(a);resetTrafficBody(a);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0);if(a.shell){a.shell.position.set(0,0,0);a.shell.rotation.set(0,0,0)}return {id:a.id,x:a.x,z:a.z,yaw:a.yaw}}
 });
 Object.defineProperties(window.__lab,{engine:{enumerable:true,get(){return {health:engineHealth,stage:engineStage(),stalled:engineStalled,stallTimer:engineStallTimer,criticalTimer:engineCriticalTimer,fire:engineFire,fireTime:engineFireTime,fireLevel:engineFireLevel,exploded,flash:explosionFlash,power:engineDriveState().power,maxSpeed:engineDriveState().maxSpeed,smokeAlive:smokePool.alive,fireAlive:firePool.alive,shardsAlive:glassFx.alive,smokeMax:SMOKE_MAX,fireMax:FIRE_MAX,light:+engineLight.intensity.toFixed(2),lightVisible:engineLight.visible,alert:document.getElementById('engineWarn').textContent,alertClass:document.getElementById('engineWarn').className,hudHealth:document.getElementById('engineText').textContent,hudColor:document.getElementById('engineText').style.color,paint:carPaintMats.map(m=>m.color.getHexString())}}},glassState:{enumerable:true,get(){return {events:glassShatterEvents,shards:glassShardCount,active:glassActiveKey(),panes:Object.fromEntries(Object.entries(glassPanes).map(([k,v])=>[k,v.map(p=>({kind:p.kind,visible:p.mesh.visible,tris:p.mesh.geometry.attributes.position.count/3}))]))}}},timeOfDay:{enumerable:true,get(){return timeOfDay}}});
-Object.defineProperty(window.__lab,'traffic',{enumerable:true,get(){return {count:traffic.length,motorway:motorway.name,cars:traffic.map(a=>({id:a.id,type:a.type,color:a.colorHex,road:a.road,route:a.routeName,dir:a.dir,x:+a.x.toFixed(2),z:+a.z.toFixed(2),yaw:+a.yaw.toFixed(3),speed:+a.speed.toFixed(2),hits:a.hitCount,visible:a.group.visible,children:a.group.children.length}))}}});
+Object.defineProperty(window.__lab,'traffic',{enumerable:true,get(){return {count:traffic.length,motorway:motorway.name,looseWheels:trafficLooseWheels.length,debrisTraffic:debris.filter(m=>m.userData&&m.userData.fromTraffic).length,cars:traffic.map(a=>{const sb=a.sb;let pm=0,em=0,vm=0;for(let i=0;i<sb.P.length;i+=3){pm=Math.max(pm,Math.hypot(sb.P[i],sb.P[i+1],sb.P[i+2]));em=Math.max(em,Math.hypot(sb.E[i],sb.E[i+1],sb.E[i+2]));vm=Math.max(vm,Math.hypot(sb.V[i],sb.V[i+1],sb.V[i+2]))}return {id:a.id,type:a.type,color:a.colorHex,road:a.road,route:a.routeName,dir:a.dir,x:+a.x.toFixed(2),z:+a.z.toFixed(2),yaw:+a.yaw.toFixed(3),speed:+a.speed.toFixed(2),hits:a.hitCount,visible:a.group.visible,children:a.group.children.length,dmg:+a.dmg.toFixed(1),stun:+a.stun.toFixed(2),spin:+a.kyaw.toFixed(2),kv:[+a.kvx.toFixed(2),+a.kvz.toFixed(2)],awake:sb.awake,softMaxDisp:+sb.maxDisp.toFixed(3),softMoved:sb.moved,plasticMax:+pm.toFixed(3),elasticMax:+em.toFixed(3),velMax:+vm.toFixed(2),brokenBeams:sb.brokenCount,nodes:sb.lat.n,beams:sb.lat.B,deformMeshes:sb.targets?sb.targets.length:0,glassBroken:a.glassBroken,glassVisible:!a.glassBroken,wheelsDetached:a.wheels.filter(w=>w.userData.detached).length}})}}});
 Object.defineProperty(window.__lab,'traction',{enumerable:true,get(){return {on:tractionControl,button:document.getElementById('toggleTraction')?.textContent}}});
 Object.defineProperty(window.__lab,'customization',{enumerable:true,get(){const t=activeTuning(),fx=upgradeEffects();return {vehicle:vehicleMode,paint:{index:activePaintState().index,name:currentPaintName(),hex:'#'+currentPaintHex().toString(16).padStart(6,'0'),mats:activePaintMats().map(m=>({name:m.name,color:'#'+m.color.getHexString(),roughness:+m.roughness.toFixed(2)})),debris:'#'+debrisPaintMat.color.getHexString()},upgrades:{...t},effects:{accel:+fx.accel.toFixed(2),speed:+fx.speed.toFixed(2),steer:+fx.steer.toFixed(2),grip:+fx.grip.toFixed(2),response:+fx.response.toFixed(2),brake:+fx.brake.toFixed(2)},buttons:{paint:document.getElementById('cyclePaint')?.textContent,engine:document.getElementById('upgradeEngine')?.textContent,handling:document.getElementById('upgradeHandling')?.textContent,brakes:document.getElementById('upgradeBrakes')?.textContent},all:{paint:Object.fromEntries(Object.keys(paintState).map(k=>[k,{index:paintState[k].index,name:paintPalette[paintState[k].index][0],mats:paintState[k].mats.length}])),upgrades:JSON.parse(JSON.stringify(tuning))}}}});
 loadCustomization();refreshCustomizationUI();reset();requestAnimationFrame(loop);setTimeout(loadHeroCar,140);
