@@ -538,6 +538,7 @@ function loadHeroCar(){
   heroCar=merged;carRoot.add(merged);
   r8DeformDefs=merged.children.filter(c=>c.isMesh).map(mesh=>({mesh,rot:-1,scale:HERO_SCALE,offset:[0,.004,0]}));
   prepareGlassForVehicle('r8',merged);
+  appendGlassDeformDefs(r8DeformDefs,'r8',-1,HERO_SCALE,[0,.004,0]);
   if(vehicleMode==='r8'){setDeformTarget(r8DeformDefs);resetSoftBodyState()}
   updateVehicleVisibility();updateVehicleBadge();
  },xhr=>{if(badge&&xhr.total&&vehicleMode==='r8')badge.textContent='R8 · LOADING '+Math.min(100,Math.round(xhr.loaded/xhr.total*100))+'%'},()=>{heroLoading=false;if(vehicleMode==='r8')updateVehicleBadge()});
@@ -586,6 +587,7 @@ function buildGT86(src){
  gt86Wheels=wheels;gt86BodyMeshes=bodyMeshes;gt86DeformDefs=bodyMeshes.map(mesh=>({mesh,rot:-1,scale:1,offset:[0,0,0]}));
  gt86Car=car;car.visible=(vehicleMode==='gt86');carRoot.add(car);
  prepareGlassForVehicle('gt86',car);
+ appendGlassDeformDefs(gt86DeformDefs,'gt86',-1,1,[0,0,0]);
  applyPaintWear(exploded||explosionFlash>0?1:Math.round(damage*2)/200);
  return true;
 }
@@ -740,6 +742,7 @@ function buildSport(src){
  sportWheels=wheels;sportBodyMeshes=bodyMeshes;
  sportDeformDefs=deformable.map(mesh=>({mesh,rot:-1,scale:SPORT_SCALE,offset:[0,0,0]}));
  sportCar=car;car.visible=(vehicleMode==='sport');carRoot.add(car);prepareGlassForVehicle('sport',car);
+ appendGlassDeformDefs(sportDeformDefs,'sport',-1,SPORT_SCALE,[0,0,0]);
  applyPaintWear(exploded||explosionFlash>0?1:Math.round(damage*2)/200);
  return true;
 }
@@ -823,6 +826,7 @@ function buildHatch(src){
  hatchDeformDefs=deformable.map(mesh=>({mesh,rot:-1,scale:1,offset:[0,0,0]}));
  hatchCar=car;car.visible=(vehicleMode==='hatch');carRoot.add(car);
  prepareGlassForVehicle('hatch',car);
+ appendGlassDeformDefs(hatchDeformDefs,'hatch',-1,1,[0,0,0]);
  applyPaintWear(exploded||explosionFlash>0?1:Math.round(damage*2)/200);
  return true;
 }
@@ -879,6 +883,17 @@ function updateWheels(){
  for(const w of sportWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
  for(const w of hatchWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
  for(const w of fallbackWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=-wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steer}
+ // Attached wheels follow the deformed body cage so arches and wheels stay together as the car crumples.
+ const rig=activeWheelRig();
+ if(rig)for(const w of rig){
+  if(!w||w.steer.parent!==w.parent)continue;
+  if(w.parent===carRoot)_swp.copy(w.homePos);
+  else{w.parent.updateMatrix();_swp.copy(w.homePos).applyMatrix4(w.parent.matrix)}
+  if(!softSampleDisp(_swp.x,_swp.y,_swp.z,_swo)){w.steer.position.copy(w.homePos);continue}
+  const dx=_swo.x,dy=_swo.y*.5,dz=_swo.z;
+  if(w.parent===carRoot)w.steer.position.set(w.homePos.x+dx,w.homePos.y+dy,w.homePos.z+dz);
+  else{_swm.copy(w.parent.matrix).invert();const e=_swm.elements;w.steer.position.set(w.homePos.x+e[0]*dx+e[4]*dy+e[8]*dz,w.homePos.y+e[1]*dx+e[5]*dy+e[9]*dz,w.homePos.z+e[2]*dx+e[6]*dy+e[10]*dz)}
+ }
 }
 // ---- Independent wheel detachment, runaway wheel physics, brake-hub sparks and damaged handling ----
 // Corner order everywhere: 0 FL, 1 FR, 2 RL, 3 RR (left = car-local -X, front = car-local -Z).
@@ -1329,7 +1344,7 @@ const SB_X0=-2.25,SB_X1=2.25,SB_Y0=.2,SB_Y1=2.6,SB_Z0=-4.8,SB_Z1=4.8;
 const SB_NX=6,SB_NY=4,SB_NZ=12,SB_N=(SB_NX+1)*(SB_NY+1)*(SB_NZ+1);
 const SB_DX=(SB_X1-SB_X0)/SB_NX,SB_DY=(SB_Y1-SB_Y0)/SB_NY,SB_DZ=(SB_Z1-SB_Z0)/SB_NZ;
 const SB_SZ=SB_NX+1,SB_SY=(SB_NX+1)*(SB_NZ+1);
-const SB_YIELD=.05,SB_ELASTIC_MAX=.9,SB_PLASTIC_MAX=2.65;
+const SB_YIELD=.05,SB_ELASTIC_MAX=1.05,SB_PLASTIC_MAX=6.2;
 const sbRest=new Float32Array(SB_N*3),sbPlastic=new Float32Array(SB_N*3),sbElastic=new Float32Array(SB_N*3),sbVel=new Float32Array(SB_N*3),sbForce=new Float32Array(SB_N*3);
 const SB_IDX=(ix,iy,iz)=>ix+SB_SZ*(iz+(SB_NZ+1)*iy);
 for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){const o=SB_IDX(ix,iy,iz)*3;sbRest[o]=SB_X0+ix*SB_DX;sbRest[o+1]=SB_Y0+iy*SB_DY;sbRest[o+2]=SB_Z0+iz*SB_DZ}
@@ -1373,7 +1388,8 @@ function applySoftDents(withNormals=true){
   const ixA=t.ixA,iyA=t.iyA,izA=t.izA,fxA=t.fxA,fyA=t.fyA,fzA=t.fzA,rot=t.rot,isc=t.invScale;
   for(let v=0;v<n;v++){
    const fx=fxA[v],fy=fyA[v],fz=fzA[v],b=ixA[v]+SB_SZ*(izA[v]+(SB_NZ+1)*iyA[v]);
-   const i000=b,i100=b+1,i010=b+SB_SZ,i110=i010+1,i001=b+SB_SY,i101=i001+1,i011=i001+SB_SZ,i111=i011+1;
+   // Strides: +1 x, +SB_SY y, +SB_SZ z (matching SB_IDX); y/z were previously swapped here.
+   const i000=b,i100=b+1,i010=b+SB_SY,i110=i010+1,i001=b+SB_SZ,i101=i001+1,i011=i001+SB_SY,i111=i011+1;
    const wx0=1-fx,wx1=fx,wy0=1-fy,wy1=fy,wz0=1-fz,wz1=fz;
    const w000=wx0*wy0*wz0,w100=wx1*wy0*wz0,w010=wx0*wy1*wz0,w110=wx1*wy1*wz0,w001=wx0*wy0*wz1,w101=wx1*wy0*wz1,w011=wx0*wy1*wz1,w111=wx1*wy1*wz1;
    const n000=i000*3,n100=i100*3,n010=i010*3,n110=i110*3,n001=i001*3,n101=i101*3,n011=i011*3,n111=i111*3;
@@ -1408,6 +1424,22 @@ function applySoftDents(withNormals=true){
  }
  dentMaxDisp=maxD;dentMoved=moved;
 }
+const _swp=new THREE.Vector3(),_swo=new THREE.Vector3(),_swm=new THREE.Matrix4();
+function softSampleDisp(x,y,z,out){
+ out.set(0,0,0);
+ if(dentMaxDisp<=0&&!sbAwake)return false;
+ const ux=Math.max(0,Math.min(SB_NX-.0001,(x-SB_X0)/SB_DX)),uy=Math.max(0,Math.min(SB_NY-.0001,(y-SB_Y0)/SB_DY)),uz=Math.max(0,Math.min(SB_NZ-.0001,(z-SB_Z0)/SB_DZ));
+ const ix=Math.floor(ux),iy=Math.floor(uy),iz=Math.floor(uz),fx=ux-ix,fy=uy-iy,fz=uz-iz;
+ const b=SB_IDX(ix,iy,iz),i000=b,i100=b+1,i010=b+SB_SY,i110=i010+1,i001=b+SB_SZ,i101=i001+1,i011=i001+SB_SY,i111=i011+1;
+ const wx0=1-fx,wx1=fx,wy0=1-fy,wy1=fy,wz0=1-fz,wz1=fz;
+ const w000=wx0*wy0*wz0,w100=wx1*wy0*wz0,w010=wx0*wy1*wz0,w110=wx1*wy1*wz0,w001=wx0*wy0*wz1,w101=wx1*wy0*wz1,w011=wx0*wy1*wz1,w111=wx1*wy1*wz1;
+ const n000=i000*3,n100=i100*3,n010=i010*3,n110=i110*3,n001=i001*3,n101=i101*3,n011=i011*3,n111=i111*3;
+ for(let c=0;c<3;c++){
+  const val=(sbPlastic[n000+c]+sbElastic[n000+c])*w000+(sbPlastic[n100+c]+sbElastic[n100+c])*w100+(sbPlastic[n010+c]+sbElastic[n010+c])*w010+(sbPlastic[n110+c]+sbElastic[n110+c])*w110+(sbPlastic[n001+c]+sbElastic[n001+c])*w001+(sbPlastic[n101+c]+sbElastic[n101+c])*w101+(sbPlastic[n011+c]+sbElastic[n011+c])*w011+(sbPlastic[n111+c]+sbElastic[n111+c])*w111;
+  if(c===0)out.x=val;else if(c===1)out.y=val;else out.z=val;
+ }
+ return true;
+}
 function resetSoftBodyState(){
  sbPlastic.fill(0);sbElastic.fill(0);sbVel.fill(0);sbForce.fill(0);sbVisPitch=0;sbVisRoll=0;sbVisY=0;dentFollow=0;dentTimer=0;dentMaxDisp=0;dentMoved=0;sbAwake=false;sbQuiet=0;
  if(deformTarget)for(const d of deformTarget){d.pos.array.set(d.orig);d.pos.needsUpdate=true;if(d.norAttr&&d.origNor){d.norAttr.array.set(d.origNor);d.norAttr.needsUpdate=true}}
@@ -1417,6 +1449,10 @@ function softImpact(nx,nz,sev,lat=0){
  const ca=Math.cos(car.a),sa=Math.sin(car.a),lnx=nx*ca-nz*sa,lnz=nx*sa+nz*ca;
  const e=Math.max(0,sev-.45),base=Math.max(0,.058*Math.pow(e,1.28)),crush=Math.min(2.25,base<=1.65?base:1.65+(base-1.65)*.16);
  if(crush<.012)return;
+ // High-speed impacts no longer stop at a local nose dent: the whole body collapses like a telescoping accordion.
+ // Starts above ~115 km/h (11.5 units -> sev 10), builds through mid speeds, and reaches maximum near top speed.
+ const hi=Math.pow(Math.max(0,Math.min(1,(sev-10)/(TOP_SPEED-10))),.9);
+ const collapseLen=hi*4.35*Math.pow(Math.abs(lnz),1.3),localScale=1-.55*hi;
  // Contact patch on the car surface facing the obstacle: support point of the footprint along -normal.
  const hw=2.08,hl=4.4,tx=Math.abs(lnx)>1e-4?hw/Math.abs(lnx):1e9,tz=Math.abs(lnz)>1e-4?hl/Math.abs(lnz):1e9,t=Math.min(tx,tz);
  const txl=-lnz,tzl=lnx,px=-lnx*t+txl*lat,py=.92,pz=-lnz*t+tzl*lat,sigX2=2*1.05*1.05,sigZ2=2*1.3*1.3,sigY2=2*1.05*1.05;
@@ -1433,20 +1469,45 @@ function softImpact(nx,nz,sev,lat=0){
   const rim=Math.exp(-Math.pow((r-1.12)/.44,2)),s=dx*txl+dz*tzl,q=Math.max(0,dx*lnx+dz*lnz);
   const wave=.5+.5*Math.sin(s*4.8+(ry-1.45)*2.1+h3*2.4+sbSeed*.13);
   const crease=Math.max(.55,1+.24*Math.sin(q*5.6-s*.85+(ry-1.1)*1.7+h2*2.8+sbSeed*.21)+.12*(h1-.5));
-  const amp=crush*(core*(.76+.38*h1)+rim*(.13+.17*wave)+core*wave*.15)*crease;
+  const amp=crush*(core*(.76+.38*h1)+rim*(.13+.17*wave)+core*wave*.15)*crease*localScale;
   // 80% of the crush is permanent set, 20% rides the elastic lattice so panels spring back and wobble.
   sbPlastic[o]+=lnx*amp*.8;sbPlastic[o+2]+=lnz*amp*.8;
   sbElastic[o]+=lnx*amp*.2;sbElastic[o+2]+=lnz*amp*.2;
   // Struck sheet bulges outward around the contact patch; sharper chaotic shear breaks symmetry like buckled metal.
-  const rad=Math.hypot(s,dy)||1,bulge=crush*rim*(.19+.17*h2),shear=(h2-.5)*.22*amp;
+  const rad=Math.hypot(s,dy)||1,bulge=crush*rim*(.19+.17*h2)*localScale,shear=(h2-.5)*.22*amp;
   sbPlastic[o]+=txl*(s/rad)*bulge+txl*shear;sbPlastic[o+2]+=tzl*(s/rad)*bulge+tzl*shear;sbPlastic[o+1]+=(dy/rad)*bulge*.85;
   const top=Math.max(0,Math.min(1,(ry-1.25)/1.35));
   // Bonnet/boot folds lift into local ridges instead of one smooth arch at high closing speeds.
   const hood=Math.max(0,Math.min(1,(ry-.72)/.95))*Math.exp(-Math.pow((q-1.7)/1.25,2));
   const buckle=Math.pow(Math.max(0,Math.sin(q*3.4+s*1.1+h1*1.6+sbSeed*.17)),1.4);
-  sbPlastic[o+1]+=amp*(top*(.2+.22*h3)+(h3-.5)*.08)+crush*hood*buckle*(.22+.2*h2);
+  sbPlastic[o+1]+=amp*(top*(.2+.22*h3)+(h3-.5)*.08)+crush*hood*buckle*(.22+.2*h2)*localScale;
   // Shockwave kick: the elastic cage receives the impulse and rings outward from the contact patch.
   const vk=imp*(core*(.75+.5*h2)+rim*.22);sbVel[o]+=lnx*vk;sbVel[o+2]+=lnz*vk;sbVel[o+1]+=core*top*.4*vk;
+ }
+ // Whole-body telescoping collapse (all nodes, including the cabin, roof and rear) for high-speed head-on hits.
+ if(collapseLen>1e-4){
+  const Lax=Math.max(2.2,Math.abs(lnx)*4.55+Math.abs(lnz)*9.2),ph1=sbSeed*1.9+lat*.7,ph2=sbSeed*2.7-lat*.5;
+  for(let n=0;n<SB_N;n++){
+   const o=n*3,rx=sbRest[o],ry=sbRest[o+1],rz=sbRest[o+2],dx=rx-px,dz=rz-pz,q=dx*lnx+dz*lnz;
+   if(q<-.8)continue;
+   const x=Math.max(0,Math.min(1,q/Lax)),prof=Math.pow(1-x,1.18);
+   const s=dx*txl+dz*tzl,up=Math.max(0,Math.min(1,(ry-.55)/2.05)),h1=sbHash(n,sbSeed),h2=sbHash(n+57,sbSeed);
+   const env=Math.pow(Math.sin(Math.PI*x),.62);
+   const foldV=Math.sin(x*Math.PI*5.15+ph1+s*1.05+(ry-1.3)*1.15);
+   const foldL=Math.sin(x*Math.PI*4.35+ph2+s*.35+up*1.85);
+   // Centered axial shortening (front and rear move inward) so the body collapses around the chassis/wheelbase.
+   const ax=collapseLen*(prof-.4587);
+   let dy=-collapseLen*(.025+.19*Math.pow(up,1.35))*(.55+.45*Math.sin(Math.PI*x));
+   dy+=collapseLen*(.055+.13*up)*foldV*env*(.72+.28*h2);
+   let dlat=collapseLen*(.05+.04*h2)*foldL*env*(.55+.45*up*2);
+   dlat-=Math.sign(s||1)*collapseLen*.035*Math.min(1,Math.abs(s)/2.1)*(.35+.65*x);
+   dlat+=collapseLen*(h1-.5)*.04*Math.sin(Math.PI*x);
+   const gx=lnx*ax+txl*dlat,gz=lnz*ax+tzl*dlat;
+   sbPlastic[o]+=gx*.86;sbPlastic[o+1]+=dy*.86;sbPlastic[o+2]+=gz*.86;
+   sbElastic[o]+=gx*.14;sbElastic[o+1]+=dy*.14;sbElastic[o+2]+=gz*.14;
+   const vk=imp*(.22+.5*prof)*(.6+.4*h2);
+   sbVel[o]+=lnx*vk+txl*dlat*.35;sbVel[o+1]+=dy*.3;sbVel[o+2]+=lnz*vk+tzl*dlat*.35;
+  }
  }
  for(let n=0;n<SB_N;n++){
   const o=n*3,pl=Math.hypot(sbPlastic[o],sbPlastic[o+1],sbPlastic[o+2]);if(pl>SB_PLASTIC_MAX){const s=SB_PLASTIC_MAX/pl;sbPlastic[o]*=s;sbPlastic[o+1]*=s;sbPlastic[o+2]*=s}
@@ -2482,6 +2543,13 @@ function prepareGlassForVehicle(key,root){
  }
 }
 function registerFallbackGlass(){fallbackRoof.userData.glassPane=true;glassPanes.fallback.push({mesh:fallbackRoof,kind:'all',extracted:false})}
+// Extracted glass panes are created after the body deform defs; include them so lenses/windows buckle with the panels instead of hovering at their rest positions.
+function appendGlassDeformDefs(defs,key,rot,scale,offset){
+ if(!defs)return;
+ for(const p of (glassPanes[key]||[])){
+  if(!defs.some(d=>d.mesh===p.mesh))defs.push({mesh:p.mesh,rot,scale,offset});
+ }
+}
 function emitGlassShard(x,y,z,vx,vy,vz,life,size){
  const p=glassFx,i=p.cursor;p.cursor=(p.cursor+1)%p.max;const o=i*3;
  p.pos[o]=x;p.pos[o+1]=y;p.pos[o+2]=z;p.vel[o]=vx;p.vel[o+1]=vy;p.vel[o+2]=vz;p.age[i]=0;p.life[i]=life;p.size0[i]=size;p.size1[i]=size*.55;p.size[i]=size;p.alpha0[i]=.96;p.alpha[i]=.96;p.base[o]=.78;p.base[o+1]=.92;p.base[o+2]=1;p.col[o]=.78;p.col[o+1]=.92;p.col[o+2]=1;
