@@ -718,9 +718,9 @@ function buildSport(src){
  const car=new THREE.Group();car.name='sportCar';
  const bodyGroup=new THREE.Group();bodyGroup.name='sportBody';const bodyMeshes=[],deformable=[];
  src.traverse(o=>{if(o.isMesh)tuneSportMaterial(o)});
- // GT/GLTF sanitises node names (BODY_Plane.001 -> BODY_Plane001), so match the sanitised
- // exterior nodes here. The dense intake honeycombs and cabin seats stay rigid for performance.
- const rigidSportNodes=new Set(['BODY_Cube003','BODY_Cube004','BODY_kermo','BODY_Circle','BODY_Cube005','BODY_HoneyComb','BODY_HoneyComb002','BODY_HoneyComb003']);
+ // GT/GLTF sanitises node names (BODY_Plane.001 -> BODY_Plane001). Every body, grille and
+ // cabin mesh joins the crush field so trim and seats never stay rigid inside a collapsed shell.
+ const rigidSportNodes=new Set();
  for(const node of [...src.children]){
   if(node.name.startsWith('SPORT_Wheel_'))continue;
   const deformNode=!rigidSportNodes.has(node.name);
@@ -816,8 +816,8 @@ function buildHatch(src){
  }
  const bodyGroup=new THREE.Group();bodyGroup.name='hatchBody';const bodyMeshes=[],deformable=[];
  for(const node of [...src.children]){
-  const deform=node.name.startsWith('HATCH_Deform_');
-  node.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;bodyMeshes.push(o);if(deform&&o.material!==heroMats.glass)deformable.push(o)}});
+  // Every shell, trim and cabin node follows the crush field so nothing is left floating at its rest pose.
+  node.traverse(o=>{if(o.isMesh){o.castShadow=true;o.receiveShadow=true;bodyMeshes.push(o);if(o.material!==heroMats.glass)deformable.push(o)}});
   bodyGroup.add(node);
  }
  car.add(bodyGroup);
@@ -894,6 +894,15 @@ function updateWheels(){
   if(w.parent===carRoot)w.steer.position.set(w.homePos.x+dx,w.homePos.y+dy,w.homePos.z+dz);
   else{_swm.copy(w.parent.matrix).invert();const e=_swm.elements;w.steer.position.set(w.homePos.x+e[0]*dx+e[4]*dy+e[8]*dz,w.homePos.y+e[1]*dx+e[5]*dy+e[9]*dz,w.homePos.z+e[2]*dx+e[6]*dy+e[10]*dz)}
  }
+ updateCabinFollow();
+}
+// Keep the rigid cockpit, dummy and airbags riding with the deforming shell so they never hang in mid-air after a collapse.
+function updateCabinFollow(){
+ if(dentMaxDisp<=0&&!sbAwake){if(interiorDetailGroup.visible)interiorDetailGroup.position.set(0,0,0);if(dummyGroup.parent===carRoot&&!dummyEjected)dummyGroup.position.copy(dummyHomePos);for(const g of airbagBags)if(g.userData.home)g.position.copy(g.userData.home);return}
+ const d=_swo;
+ if(interiorDetailGroup.visible){if(softSampleDisp(0,1.25,0,d))interiorDetailGroup.position.set(d.x,d.y,d.z);else interiorDetailGroup.position.set(0,0,0)}
+ if(dummyGroup.parent===carRoot&&!dummyEjected){if(softSampleDisp(dummyHomePos.x,dummyHomePos.y,dummyHomePos.z,d))dummyGroup.position.set(dummyHomePos.x+d.x,dummyHomePos.y+d.y,dummyHomePos.z+d.z);else dummyGroup.position.copy(dummyHomePos)}
+ for(const g of airbagBags){const h=g.userData.home;if(!h)continue;if(softSampleDisp(h.x,h.y,h.z,d))g.position.set(h.x+d.x,h.y+d.y,h.z+d.z);else g.position.copy(h)}
 }
 // ---- Independent wheel detachment, runaway wheel physics, brake-hub sparks and damaged handling ----
 // Corner order everywhere: 0 FL, 1 FR, 2 RL, 3 RR (left = car-local -X, front = car-local -Z).
@@ -1170,6 +1179,7 @@ const airbagBags=AIRBAG_HOMES_R8.map(([ax,ay,az])=>{
  const bag=new THREE.Mesh(new THREE.SphereGeometry(.41,24,16),airbagMat);bag.scale.set(1.02,.88,.92);bag.castShadow=true;g.add(bag);
  const seam=new THREE.Mesh(new THREE.TorusGeometry(.265,.014,6,24),airbagSeamMat);seam.position.z=.2;g.add(seam);
  const cap=new THREE.Mesh(new THREE.CylinderGeometry(.075,.1,.055,14),airbagSeamMat);cap.rotation.x=Math.PI/2;cap.position.z=.04;cap.scale.y=.92;g.add(cap);
+ g.userData.home=g.position.clone();
  return g;
 });
 // Per-vehicle cabin layout: R8 is right-hand drive with the custom cockpit; the GT86 keeps its own LHD interior.
@@ -1180,6 +1190,7 @@ function applyVehicleProfile(){
  else if(sport){dummyHomePos.set(-.42,.86,-.22);airbagBags[0].position.set(-.42,.97,-.62);airbagBags[1].position.set(.42,.98,-.6)}
  else if(hatch){dummyHomePos.fromArray(HATCH_DUMMY_HOME);for(let i=0;i<airbagBags.length;i++)airbagBags[i].position.fromArray(HATCH_AIRBAG_HOMES[i])}
  else{dummyHomePos.set(.9,1.04,.18);for(let i=0;i<airbagBags.length;i++)airbagBags[i].position.fromArray(AIRBAG_HOMES_R8[i])}
+ for(const g of airbagBags)g.userData.home=g.position.clone();
  if(gt&&gt86DeformDefs){setDeformTarget(gt86DeformDefs);resetSoftBodyState()}
  else if(sport&&sportDeformDefs){setDeformTarget(sportDeformDefs);resetSoftBodyState()}
  else if(hatch&&hatchDeformDefs){setDeformTarget(hatchDeformDefs);resetSoftBodyState()}
@@ -1366,7 +1377,19 @@ const sbHash=(n,s)=>{const x=Math.sin((n+1)*127.1+s*311.7)*43758.5453;return x-M
 const sbDisp=new Float32Array(SB_N*3);
 function makeDeformTarget(defs){
  return defs.map(d=>{
-  const mesh=d.mesh,pos=mesh.geometry.attributes.position,n=pos.count,orig=new Float32Array(pos.array),norAttr=mesh.geometry.attributes.normal,origNor=norAttr?new Float32Array(norAttr.array):null;
+  const mesh=d.mesh,pos=mesh.geometry.attributes.position,n=pos.count;
+  // Very dense rigid detail meshes (e.g. the 100k+ triangle honeycomb grilles) are carried by the sampled crush
+  // field instead of per-vertex truss/trilinear work, keeping high-speed impacts smooth without leaving them behind.
+  if(n>80000){
+   const arr=pos.array,rot=d.rot,sc=d.scale,off=d.offset||[0,0,0];
+   let minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9,minZ=1e9,maxZ=-1e9;
+   for(let k=0;k<n*3;k+=3){const x=arr[k],y=arr[k+1],z=arr[k+2];if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;if(z<minZ)minZ=z;if(z>maxZ)maxZ=z}
+   const home=mesh.userData.deformHome?mesh.userData.deformHome.clone():mesh.position.clone();mesh.userData.deformHome=home.clone();mesh.position.copy(home);
+   const cx=rot*(minX+maxX)*.5*sc+off[0],cy=(minY+maxY)*.5*sc+off[1],cz=rot*(minZ+maxZ)*.5*sc+off[2];
+   mesh.frustumCulled=false;
+   return {mesh,follow:true,home,cx,cy,cz,rot,invScale:1/sc};
+  }
+  const orig=new Float32Array(pos.array),norAttr=mesh.geometry.attributes.normal,origNor=norAttr?new Float32Array(norAttr.array):null;
   const ixA=new Uint8Array(n),iyA=new Uint8Array(n),izA=new Uint8Array(n),fxA=new Float32Array(n),fyA=new Float32Array(n),fzA=new Float32Array(n);
   const rot=d.rot,sc=d.scale,off=d.offset||[0,0,0];
   for(let v=0;v<n;v++){
@@ -1377,13 +1400,26 @@ function makeDeformTarget(defs){
   mesh.frustumCulled=false;return {mesh,pos,orig,norAttr,origNor,ixA,iyA,izA,fxA,fyA,fzA,rot,invScale:1/sc};
  });
 }
-function setDeformTarget(defs){deformTarget=makeDeformTarget(defs);applySoftDents()}
+function resetDeformTargets(){
+ if(!deformTarget)return;
+ for(const d of deformTarget){
+  if(d.follow){d.mesh.position.copy(d.home);continue}
+  d.pos.array.set(d.orig);d.pos.needsUpdate=true;if(d.norAttr&&d.origNor){d.norAttr.array.set(d.origNor);d.norAttr.needsUpdate=true}
+ }
+}
+function setDeformTarget(defs){resetDeformTargets();deformTarget=makeDeformTarget(defs);applySoftDents()}
 function applySoftDents(withNormals=true){
  if(!deformTarget||!deformTarget.length)return;
  const D=sbDisp;for(let i=0,n=SB_N*3;i<n;i++)D[i]=sbPlastic[i]+sbElastic[i];
  const invDX=1/SB_DX,invDY=1/SB_DY,invDZ=1/SB_DZ;
  let maxD=0,moved=0;
  for(const t of deformTarget){
+  if(t.follow){
+   softSampleDisp(t.cx,t.cy,t.cz,_swp);
+   t.mesh.position.set(t.home.x+t.rot*_swp.x*t.invScale,t.home.y+_swp.y*t.invScale,t.home.z+t.rot*_swp.z*t.invScale);
+   const len=_swp.length();if(len>maxD)maxD=len;if(len>.01)moved+=t.mesh.geometry.attributes.position.count;
+   continue;
+  }
   const pos=t.pos,arr=pos.array,orig=t.orig,n=pos.count,na=t.norAttr,naArr=na?na.array:null,origNor=t.origNor;
   const ixA=t.ixA,iyA=t.iyA,izA=t.izA,fxA=t.fxA,fyA=t.fyA,fzA=t.fzA,rot=t.rot,isc=t.invScale;
   for(let v=0;v<n;v++){
@@ -1442,17 +1478,21 @@ function softSampleDisp(x,y,z,out){
 }
 function resetSoftBodyState(){
  sbPlastic.fill(0);sbElastic.fill(0);sbVel.fill(0);sbForce.fill(0);sbVisPitch=0;sbVisRoll=0;sbVisY=0;dentFollow=0;dentTimer=0;dentMaxDisp=0;dentMoved=0;sbAwake=false;sbQuiet=0;
- if(deformTarget)for(const d of deformTarget){d.pos.array.set(d.orig);d.pos.needsUpdate=true;if(d.norAttr&&d.origNor){d.norAttr.array.set(d.origNor);d.norAttr.needsUpdate=true}}
+ if(deformTarget)for(const d of deformTarget){
+  if(d.follow){d.mesh.position.copy(d.home);continue}
+  d.pos.array.set(d.orig);d.pos.needsUpdate=true;if(d.norAttr&&d.origNor){d.norAttr.array.set(d.origNor);d.norAttr.needsUpdate=true}
+ }
 }
 function softImpact(nx,nz,sev,lat=0){
  const sevKmh=sev*SPEED_KMH;if(sevKmh<5.5)return;
  const ca=Math.cos(car.a),sa=Math.sin(car.a),lnx=nx*ca-nz*sa,lnz=nx*sa+nz*ca;
  const e=Math.max(0,sev-.45),base=Math.max(0,.058*Math.pow(e,1.28)),crush=Math.min(2.25,base<=1.65?base:1.65+(base-1.65)*.16);
  if(crush<.012)return;
- // High-speed impacts no longer stop at a local nose dent: the whole body collapses like a telescoping accordion.
- // Starts above ~115 km/h (11.5 units -> sev 10), builds through mid speeds, and reaches maximum near top speed.
+ // High-speed impacts no longer stop at a local nose dent: the whole body collapses against the struck face like a telescoping accordion.
+ // Starts above ~115 km/h (10 m/s), builds with speed, and reaches maximum near top speed. The collapse axis follows the impact normal.
  const hi=Math.pow(Math.max(0,Math.min(1,(sev-10)/(TOP_SPEED-10))),.9);
- const collapseLen=hi*4.35*Math.pow(Math.abs(lnz),1.3),localScale=1-.55*hi;
+ const collapseSpan=Math.max(2.2,Math.abs(lnx)*4.6+Math.abs(lnz)*9.3);
+ const collapseLen=hi*Math.min(4.1,collapseSpan*.44),localScale=1-.58*hi;
  // Contact patch on the car surface facing the obstacle: support point of the footprint along -normal.
  const hw=2.08,hl=4.4,tx=Math.abs(lnx)>1e-4?hw/Math.abs(lnx):1e9,tz=Math.abs(lnz)>1e-4?hl/Math.abs(lnz):1e9,t=Math.min(tx,tz);
  const txl=-lnz,tzl=lnx,px=-lnx*t+txl*lat,py=.92,pz=-lnz*t+tzl*lat,sigX2=2*1.05*1.05,sigZ2=2*1.3*1.3,sigY2=2*1.05*1.05;
@@ -1470,11 +1510,12 @@ function softImpact(nx,nz,sev,lat=0){
   const wave=.5+.5*Math.sin(s*4.8+(ry-1.45)*2.1+h3*2.4+sbSeed*.13);
   const crease=Math.max(.55,1+.24*Math.sin(q*5.6-s*.85+(ry-1.1)*1.7+h2*2.8+sbSeed*.21)+.12*(h1-.5));
   const amp=crush*(core*(.76+.38*h1)+rim*(.13+.17*wave)+core*wave*.15)*crease*localScale;
-  // 80% of the crush is permanent set, 20% rides the elastic lattice so panels spring back and wobble.
-  sbPlastic[o]+=lnx*amp*.8;sbPlastic[o+2]+=lnz*amp*.8;
-  sbElastic[o]+=lnx*amp*.2;sbElastic[o+2]+=lnz*amp*.2;
-  // Struck sheet bulges outward around the contact patch; sharper chaotic shear breaks symmetry like buckled metal.
   const rad=Math.hypot(s,dy)||1,bulge=crush*rim*(.19+.17*h2)*localScale,shear=(h2-.5)*.22*amp;
+  // The outer skin touching the obstacle cannot recede into it; only material behind the contact plane crushes inward.
+  const pinRaw=Math.max(0,Math.min(1,(dx*lnx+dz*lnz+.45)/.8)),pin=pinRaw*pinRaw*(3-2*pinRaw);
+  sbPlastic[o]+=lnx*amp*.8*pin;sbPlastic[o+2]+=lnz*amp*.8*pin;
+  sbElastic[o]+=lnx*amp*.2*pin;sbElastic[o+2]+=lnz*amp*.2*pin;
+  // Struck sheet bulges outward around the contact patch; sharper chaotic shear breaks symmetry like buckled metal.
   sbPlastic[o]+=txl*(s/rad)*bulge+txl*shear;sbPlastic[o+2]+=tzl*(s/rad)*bulge+tzl*shear;sbPlastic[o+1]+=(dy/rad)*bulge*.85;
   const top=Math.max(0,Math.min(1,(ry-1.25)/1.35));
   // Bonnet/boot folds lift into local ridges instead of one smooth arch at high closing speeds.
@@ -1484,29 +1525,35 @@ function softImpact(nx,nz,sev,lat=0){
   // Shockwave kick: the elastic cage receives the impulse and rings outward from the contact patch.
   const vk=imp*(core*(.75+.5*h2)+rim*.22);sbVel[o]+=lnx*vk;sbVel[o+2]+=lnz*vk;sbVel[o+1]+=core*top*.4*vk;
  }
- // Whole-body telescoping collapse (all nodes, including the cabin, roof and rear) for high-speed head-on hits.
+ // Whole-body progressive collapse: the struck face stays pinned at the obstacle while the rest of the car telescopes toward it.
+ // Front crush is concentrated at the contact, decaying through the hood/cabin into a milder rear squeeze, with accordion folds.
  if(collapseLen>1e-4){
-  const Lax=Math.max(2.2,Math.abs(lnx)*4.55+Math.abs(lnz)*9.2),ph1=sbSeed*1.9+lat*.7,ph2=sbSeed*2.7-lat*.5;
+  const ph1=sbSeed*1.9+lat*.7,ph2=sbSeed*2.7-lat*.5;
   for(let n=0;n<SB_N;n++){
    const o=n*3,rx=sbRest[o],ry=sbRest[o+1],rz=sbRest[o+2],dx=rx-px,dz=rz-pz,q=dx*lnx+dz*lnz;
-   if(q<-.8)continue;
-   const x=Math.max(0,Math.min(1,q/Lax)),prof=Math.pow(1-x,1.18);
-   const s=dx*txl+dz*tzl,up=Math.max(0,Math.min(1,(ry-.55)/2.05)),h1=sbHash(n,sbSeed),h2=sbHash(n+57,sbSeed);
-   const env=Math.pow(Math.sin(Math.PI*x),.62);
-   const foldV=Math.sin(x*Math.PI*5.15+ph1+s*1.05+(ry-1.3)*1.15);
-   const foldL=Math.sin(x*Math.PI*4.35+ph2+s*.35+up*1.85);
-   // Centered axial shortening (front and rear move inward) so the body collapses around the chassis/wheelbase.
-   const ax=collapseLen*(prof-.4587);
-   let dy=-collapseLen*(.025+.19*Math.pow(up,1.35))*(.55+.45*Math.sin(Math.PI*x));
-   dy+=collapseLen*(.055+.13*up)*foldV*env*(.72+.28*h2);
-   let dlat=collapseLen*(.05+.04*h2)*foldL*env*(.55+.45*up*2);
-   dlat-=Math.sign(s||1)*collapseLen*.035*Math.min(1,Math.abs(s)/2.1)*(.35+.65*x);
-   dlat+=collapseLen*(h1-.5)*.04*Math.sin(Math.PI*x);
-   const gx=lnx*ax+txl*dlat,gz=lnz*ax+tzl*dlat;
-   sbPlastic[o]+=gx*.86;sbPlastic[o+1]+=dy*.86;sbPlastic[o+2]+=gz*.86;
-   sbElastic[o]+=gx*.14;sbElastic[o+1]+=dy*.14;sbElastic[o+2]+=gz*.14;
-   const vk=imp*(.22+.5*prof)*(.6+.4*h2);
-   sbVel[o]+=lnx*vk+txl*dlat*.35;sbVel[o+1]+=dy*.3;sbVel[o+2]+=lnz*vk+tzl*dlat*.35;
+   if(q<-.35)continue;
+   const u=Math.max(0,Math.min(1,q/collapseSpan)),prof=1-Math.pow(1-u,1.8);
+   const s=dx*txl+dz*tzl,up=Math.max(0,Math.min(1,(ry-.45)/2.15)),h1=sbHash(n,sbSeed),h2=sbHash(n+57,sbSeed),h3=sbHash(n+119,sbSeed);
+   const env=Math.pow(Math.max(0,Math.sin(Math.PI*u)),.55);
+   // Anchored axial shortening: 0 at the impact face, full collapse at the far end.
+   let axial=-collapseLen*prof;
+   // Accordion foreshortening: alternating compression ridges running through the shell.
+   const fold=Math.sin(u*Math.PI*4.1+ph1+s*.72+(ry-1.35)*1.25);
+   axial-=collapseLen*.085*fold*env*(.62+.38*h2);
+   // Roof and bonnet buckle up along the folds while the cabin settles; floors dip under the squeeze.
+   let dy=collapseLen*.11*fold*env*(.25+.75*up);
+   dy-=collapseLen*.13*Math.pow(up,1.6)*(.35+.65*Math.sin(Math.PI*u));
+   dy+=collapseLen*.03*(h3-.5)*env;
+   // Sides bow outward around mid-body with lateral buckles; off-centre hits pull the crush tower sideways.
+   let dlat=Math.sign(s||1)*collapseLen*(.028+.06*Math.pow(Math.sin(Math.PI*u),.9))*(.7+.3*Math.min(1,Math.abs(s)/2.2));
+   dlat+=collapseLen*.06*Math.sin(u*Math.PI*3.3+ph2+up*1.6)*env*(.45+.55*h3);
+   dlat+=collapseLen*.022*(h2-.5)*Math.sin(Math.PI*u);
+   if(lat)dlat+=lat*.055*Math.sin(Math.PI*u);
+   const gx=lnx*axial+txl*dlat,gz=lnz*axial+tzl*dlat;
+   sbPlastic[o]+=gx*.85;sbPlastic[o+1]+=dy*.85;sbPlastic[o+2]+=gz*.85;
+   sbElastic[o]+=gx*.15;sbElastic[o+1]+=dy*.15;sbElastic[o+2]+=gz*.15;
+   const vk=imp*(.12+.42*Math.pow(1-u,1.3))*(.55+.45*h2);
+   sbVel[o]+=lnx*vk+txl*dlat*.22;sbVel[o+1]+=dy*.26;sbVel[o+2]+=lnz*vk+tzl*dlat*.22;
   }
  }
  for(let n=0;n<SB_N;n++){
