@@ -2651,29 +2651,28 @@ function camBlockT(x0,y0,z0,x1,y1,z1){
 }
 function renderCamera(dt){
  // Hold Q/E or drag to look around the car; ease back to the chase view when released.
- const speedNorm=Math.min(1,Math.hypot(car.vx,car.vz)/TOP_SPEED);
- const targetFov=cameraBaseFov+16*Math.pow(speedNorm,.78);
- camera.fov+=(targetFov-camera.fov)*(1-Math.exp(-dt*5));camera.updateProjectionMatrix();
+ // Keep the chase view fixed while speed changes: no speed-based FOV/distance zoom.
+ camera.fov+=(cameraBaseFov-camera.fov)*(1-Math.exp(-dt*5));camera.updateProjectionMatrix();
  const lookKey=(down('KeyE')?1:0)-(down('KeyQ')?1:0);
  if(lookKey){lookYaw=Math.max(-Math.PI,Math.min(Math.PI,lookYaw-lookKey*1.9*dt));lookIdle=0}
  if(lookPointer===null&&!lookKey){lookIdle+=dt;if(lookIdle>.7){const k=1-Math.exp(-4*dt);lookYaw+=(0-lookYaw)*k;lookPitch+=(0-lookPitch)*k;if(Math.abs(lookYaw)<.0015&&Math.abs(lookPitch)<.0015){lookYaw=0;lookPitch=0}}}
- const look=(camMode===2?11:7)*(1+speedNorm*.5),fx=-Math.sin(car.a),fz=-Math.cos(car.a),rx=Math.cos(car.a),rz=-Math.sin(car.a);
- const focusH=camMode===2?2.0:2.4,focusY=car.y+focusH;
+ const look=camMode===2?9:camMode===1?7:14,fx=-Math.sin(car.a),fz=-Math.cos(car.a),rx=Math.cos(car.a),rz=-Math.sin(car.a);
+ const focusH=camMode===2?2.0:camMode===1?2.2:4.0,focusY=car.y+focusH;
  _camTarget.set(car.x+fx*look*Math.cos(lookYaw),focusY,car.z+fz*look*Math.cos(lookYaw));
- const heightBase=camMode===0?12:camMode===1?7.2:5.0,backBase=camMode===0?31:camMode===1?15:9.2,offBase=camMode===0?3.5:camMode===1?5.2:0;
- const z=camZoom,back=backBase*frameScale*(1+speedNorm*.1)*z,off=offBase*(frameScale>1.2?.42:1)*z,baseH=focusH+(heightBase*(.85+.15*frameScale)*(1+speedNorm*.05)-focusH)*z;
+ const heightBase=camMode===0?5.6:camMode===1?7.2:5.0,backBase=camMode===0?14.8:camMode===1?15:9.2,offBase=camMode===0?.5:camMode===1?5.2:0;
+ const z=camZoom,back=backBase*frameScale*z,off=offBase*(frameScale>1.2?.42:1)*z,baseH=focusH+(heightBase*(.85+.15*frameScale)-focusH)*z;
  const baseAz=Math.atan2(off,back),az=baseAz+lookYaw,horiz=Math.hypot(back,off),radius=Math.hypot(horiz,baseH-focusH),baseElev=Math.atan2(baseH-focusH,horiz);
  const elev=Math.max(-.06,Math.min(.8,baseElev+lookPitch*.78)),dist=radius*Math.cos(elev),rise=radius*Math.sin(elev);
  const hx=-fx*Math.cos(az)+rx*Math.sin(az),hz=-fz*Math.cos(az)+rz*Math.sin(az);
  let tx=car.x+hx*dist,tz=car.z+hz*dist,ty=Math.max(.65,focusY+rise);
  const bt=camBlockT(car.x,focusY,car.z,tx,ty,tz);if(bt<1){tx=car.x+(tx-car.x)*bt;tz=car.z+(tz-car.z)*bt}
  _camPos.set(Math.max(WALL_LEFT+1.8,Math.min(WALL_RIGHT-1.8,tx)),ty,Math.max(WALL_BOTTOM+1.2,Math.min(WALL_TOP-1.2,tz)));
- camera.position.lerp(_camPos,1-Math.exp(-(camMode===2?8:6.5)*dt));
- if(camera.position.distanceToSquared(_camPos)>196)camera.position.copy(_camPos);
+ // Default chase view locks rigidly to the car so acceleration never changes framing; other modes ease.
+ if(camMode===0)camera.position.copy(_camPos);
+ else{camera.position.lerp(_camPos,1-Math.exp(-(camMode===2?8:6.5)*dt));if(camera.position.distanceToSquared(_camPos)>196)camera.position.copy(_camPos)}
  camera.position.x=Math.max(WALL_LEFT+1.4,Math.min(WALL_RIGHT-1.4,camera.position.x));camera.position.z=Math.max(WALL_BOTTOM+.7,Math.min(WALL_TOP-.7,camera.position.z));camera.position.y=Math.max(.65,camera.position.y);
  camera.lookAt(_camTarget);
  if(shake>0){camera.position.x+=(Math.random()-.5)*shake;camera.position.y+=(Math.random()-.5)*shake*.5}
- if(speedNorm>.5){const vib=Math.pow((speedNorm-.5)/.5,2)*.03;camera.position.x+=(Math.random()-.5)*vib;camera.position.y+=(Math.random()-.5)*vib*.7}
  sky.position.copy(camera.position)
 }
 
