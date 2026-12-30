@@ -3016,7 +3016,7 @@ function addTrafficDef(def,id){
   road:def.route?'city':'motorway',routeKey:def.route||null,dir:def.dir||-1,laneX:def.laneX||0,startZ:def.z||0,
   wp:0,x:0,z:0,yaw:0,speed:def.speed||10,baseSpeed:def.speed||10,origSpeed:def.speed||10,hitCount:0,cool:0,wheelSpin:0,
   group:parts.group,shell:parts.shell,parts:parts.parts,wheels:parts.wheels,wheelR:parts.wheelR,halfW:parts.halfW,halfL:parts.halfL,
-  kvx:0,kvz:0,kyaw:0,stun:0,heave:0,heaveVel:0,tilt:0,tiltVel:0,roll:0,rollVel:0,dmg:0,glassBroken:false,recoverT:0,
+  kvx:0,kvz:0,kyaw:0,stun:0,disabled:false,heave:0,heaveVel:0,tilt:0,tiltVel:0,roll:0,rollVel:0,dmg:0,glassBroken:false,recoverT:0,
   sb:makeTrafficSoftState(def.type)};
  traffic.push(a);return a;
 }
@@ -3040,16 +3040,22 @@ addTrafficDef({type:'hatch',color:0xb32624,route:'cityC',speed:10.1},5);
 addTrafficDef({type:'sedan',color:0x207a72,route:'cityC',speed:10.8},6);
 addTrafficDef({type:'van',color:0xe4e7e8,route:'cityD',speed:9.3},7);
 addTrafficDef({type:'sedan',color:0x636b73,route:'cityD',speed:10.4},8);
-// Summit Motorway (4 cars) — northbound west carriageway, southbound east carriageway.
-addTrafficDef({type:'van',color:0xe6e8e9,route:null,dir:-1,laneX:363.5,z:-40,speed:24},9);
-addTrafficDef({type:'sedan',color:0x1e5da8,route:null,dir:-1,laneX:389,z:-860,speed:28},10);
-addTrafficDef({type:'sedan',color:0xb32624,route:null,dir:1,laneX:411,z:-170,speed:26},11);
-addTrafficDef({type:'hatch',color:0xc7ccd0,route:null,dir:1,laneX:424,z:-1240,speed:23},12);
+// Summit Motorway (35 cars) — three lanes each way across the 4.1 km expressway, staggered along the full run.
+const MOTORWAY_LANES=[
+ {laneX:363.5,dir:-1,cars:[['van',0xe6e8e9,-40,24],['sedan',0x1e5da8,-690,27],['hatch',0xc7ccd0,-1360,25],['sedan',0x207a72,-2030,28],['van',0x9aa1a6,-2700,23],['sedan',0xb32624,-3370,26]]},
+ {laneX:376.5,dir:-1,cars:[['hatch',0xd9dde0,-330,26],['sedan',0x30383f,-1010,28],['van',0xe4e7e8,-1690,23],['sedan',0x636b73,-2370,27],['hatch',0xf0b21c,-3050,25],['sedan',0x1e5da8,-3720,29]]},
+ {laneX:389.5,dir:-1,cars:[['sedan',0xb32624,-120,27],['sedan',0x1e5da8,-860,28],['hatch',0xc7ccd0,-1540,26],['van',0xe6e8e9,-2220,24],['sedan',0x30383f,-2900,29],['hatch',0x636b73,-3580,25]]},
+ {laneX:410.5,dir:1,cars:[['sedan',0xb32624,-170,26],['sedan',0x636b73,-850,29],['hatch',0xd9dde0,-1530,25],['van',0xb9bfc3,-2210,23],['sedan',0x207a72,-2890,28],['sedan',0xf0b21c,-3570,26]]},
+ {laneX:424,dir:1,cars:[['hatch',0x30383f,-520,27],['hatch',0xc7ccd0,-1240,23],['sedan',0x1e5da8,-1960,28],['van',0xe4e7e8,-2680,24],['sedan',0xb32624,-3400,27]]},
+ {laneX:437.5,dir:1,cars:[['sedan',0x636b73,-200,29],['hatch',0xf0b21c,-900,26],['sedan',0x207a72,-1600,28],['van',0xe6e8e9,-2300,23],['hatch',0xd9dde0,-3000,27],['sedan',0x30383f,-3700,29]]}
+];
+let nextMotorwayId=9;
+for(const lane of MOTORWAY_LANES)for(const [type,color,z,speed] of lane.cars)addTrafficDef({type,color,route:null,dir:lane.dir,laneX:lane.laneX,z,speed},nextMotorwayId++);
 const TRAFFIC_START_INDEX={1:0,2:3,3:2,4:6,5:1,6:5,7:3,8:7};
 function resetTraffic(){
  clearTrafficDebris();clearTrafficWheels();
  for(const a of traffic){
-  a.hitCount=0;a.cool=0;a.wheelSpin=0;a.baseSpeed=a.origSpeed;a.speed=a.baseSpeed;
+  a.hitCount=0;a.cool=0;a.wheelSpin=0;a.baseSpeed=a.origSpeed;a.speed=a.baseSpeed;a.disabled=false;
   a.kvx=0;a.kvz=0;a.kyaw=0;a.stun=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.recoverT=0;
   resetTrafficBody(a);
   if(a.shell){a.shell.position.set(0,0,0);a.shell.rotation.set(0,0,0)}
@@ -3070,8 +3076,8 @@ function updateTraffic(dt){
  const pFx=-Math.sin(car.a),pFz=-Math.cos(car.a);
  // 1) AI steering, drive speed, collision inertia and suspension
  for(const a of traffic){
-  const stunned=a.stun>0;
-  if(stunned)a.stun=Math.max(0,a.stun-dt);
+  const stunned=a.stun>0||a.disabled;
+  if(a.stun>0)a.stun=Math.max(0,a.stun-dt);
   if(a.road==='city'){
    const r=TRAFFIC_ROUTES[a.routeKey],n=r.length;
    let nxt=r[(a.wp+1)%n],dx=nxt[0]-a.x,dz=nxt[1]-a.z,dist=Math.hypot(dx,dz);
@@ -3097,7 +3103,7 @@ function updateTraffic(dt){
     const fx=-Math.sin(a.yaw),fz=-Math.cos(a.yaw),rx=-fz,rz=fx;
     const pdx=car.x-a.x,pdz=car.z-a.z,pF=pdx*fx+pdz*fz,pL=Math.abs(pdx*rx+pdz*rz);
     if(pF>0&&pF<15&&pL<3.8&&car.vz*fz+car.vx*fx<4)target=Math.min(target,2.0);
-    for(const o of traffic){if(o===a||o.road!=='motorway'||o.dir!==a.dir)continue;const odx=o.x-a.x,odz=o.z-a.z,of=odx*fx+odz*fz;if(of>0&&of<15)target=Math.min(target,Math.max(0,o.speed-1.5))}
+    for(const o of traffic){if(o===a||o.road!=='motorway'||o.dir!==a.dir)continue;const odx=o.x-a.x,odz=o.z-a.z,of=odx*fx+odz*fz;if(of>0&&of<15&&Math.abs(odx*rx+odz*rz)<2.4)target=Math.min(target,Math.max(0,o.speed-1.5))}
     const want=a.dir<0?0:Math.PI,da=trafficNormAngle(want-a.yaw),mt=2.2*dt;a.yaw+=Math.max(-mt,Math.min(mt,da));
    }
    const acc=a.speed<target?3.8:10;a.speed+=Math.max(-acc*dt,Math.min(acc*dt,target-a.speed));if(a.speed<.02)a.speed=0;
@@ -3106,10 +3112,12 @@ function updateTraffic(dt){
    if(!stunned&&aligned){a.x+=-Math.sin(a.yaw)*a.speed*dt+a.kvx*dt;a.z+=-Math.cos(a.yaw)*a.speed*dt+a.kvz*dt}
    else{a.x+=a.kvx*dt;a.z+=a.kvz*dt}
    if(!stunned)a.x+=(a.laneX-a.x)*Math.min(1,dt*.85);
-   if(a.dir<0&&a.z<motorway.zMin+10)a.z=motorway.zMax-10;
-   else if(a.dir>0&&a.z>motorway.zMax-10)a.z=motorway.zMin+10;
+   if(!a.disabled){
+    if(a.dir<0&&a.z<motorway.zMin+10)a.z=motorway.zMax-10;
+    else if(a.dir>0&&a.z>motorway.zMax-10)a.z=motorway.zMin+10;
+   }
   }
-  if(a.stun>0){
+  if(a.stun>0||a.disabled){
    const kd=Math.exp(-1.9*dt);a.kvx*=kd;a.kvz*=kd;a.kyaw*=Math.exp(-1.05*dt);
   } else {
    const kd=Math.exp(-3.5*dt);a.kvx*=kd;a.kvz*=kd;a.kyaw*=Math.exp(-3.6*dt);
@@ -3146,6 +3154,8 @@ function updateTraffic(dt){
   const relVn=(car.vx-tvx)*best.nx+(car.vz-tvz)*best.nz;
   if(relVn<-0.15){
    const cooling=a.cool>0;if(!cooling){a.hitCount++;a.cool=.55}
+   // A player crash stalls the AI driver for good: the car brakes to a stop and stays put until reset.
+   a.disabled=true;
    const speedIn=-relVn,pvx=car.vx,pvz=car.vz;
    const massT=a.type==='van'?1900:a.type==='hatch'?1150:1450,massP=1600;
    const j=Math.min(38,speedIn)*massP/(massP+massT)*1.08;
@@ -3205,7 +3215,7 @@ function updateTraffic(dt){
  // 4) Commit transforms, wheel spin and step every awake soft body.
  for(const a of traffic){
   // A city car knocked off its loop can get trapped against buildings; once its stun ends it rejoins its route.
-  if(a.recoverT>0&&a.stun<=0){a.recoverT-=dt;if(a.recoverT<=0&&a.road==='city'){
+  if(a.recoverT>0&&a.stun<=0&&!a.disabled){a.recoverT-=dt;if(a.recoverT<=0&&a.road==='city'){
    placeTrafficOnRoute(a,a.routeKey,a.wp);a.kvx=0;a.kvz=0;a.kyaw=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.cool=0;a.dmg=0;restoreTrafficWheels(a);resetTrafficBody(a);
   }}
   a.wheelSpin-=a.speed*dt/a.wheelR;
@@ -4200,8 +4210,8 @@ Object.assign(window.__lab,{
  restartEngine,
  shatterGlass(){return shatterGlassKinds(GLASS_EVERY)},
  resetTraffic(){resetTraffic();return traffic.length},
- placeTraffic(id,routeName,wp=0){const a=traffic.find(t=>t.id===id);if(!a)return false;if(routeName&&TRAFFIC_ROUTES[routeName]){a.road='city';a.kvx=a.kvz=a.kyaw=a.stun=0;placeTrafficOnRoute(a,routeName,wp);resetTrafficBody(a);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0)}return true},
- setTrafficState(id,x,z,yaw=0,speed=0,stun=0){const a=traffic.find(t=>t.id===id);if(!a)return false;a.x=+x;a.z=+z;a.yaw=+yaw;a.speed=+speed;a.baseSpeed=+speed;a.stun=+stun;a.kvx=0;a.kvz=0;a.kyaw=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.recoverT=0;restoreTrafficWheels(a);resetTrafficBody(a);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0);if(a.shell){a.shell.position.set(0,0,0);a.shell.rotation.set(0,0,0)}return {id:a.id,x:a.x,z:a.z,yaw:a.yaw}}
+ placeTraffic(id,routeName,wp=0){const a=traffic.find(t=>t.id===id);if(!a)return false;if(routeName&&TRAFFIC_ROUTES[routeName]){a.road='city';a.disabled=false;a.kvx=a.kvz=a.kyaw=a.stun=0;placeTrafficOnRoute(a,routeName,wp);resetTrafficBody(a);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0)}return true},
+ setTrafficState(id,x,z,yaw=0,speed=0,stun=0){const a=traffic.find(t=>t.id===id);if(!a)return false;a.x=+x;a.z=+z;a.yaw=+yaw;a.speed=+speed;a.baseSpeed=+speed;a.stun=+stun;a.disabled=false;a.kvx=0;a.kvz=0;a.kyaw=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.recoverT=0;restoreTrafficWheels(a);resetTrafficBody(a);a.group.position.set(a.x,.03,a.z);a.group.rotation.set(0,a.yaw,0);if(a.shell){a.shell.position.set(0,0,0);a.shell.rotation.set(0,0,0)}return {id:a.id,x:a.x,z:a.z,yaw:a.yaw}}
 });
 Object.defineProperties(window.__lab,{engine:{enumerable:true,get(){return {health:engineHealth,stage:engineStage(),stalled:engineStalled,stallTimer:engineStallTimer,criticalTimer:engineCriticalTimer,fire:engineFire,fireTime:engineFireTime,fireLevel:engineFireLevel,exploded,flash:explosionFlash,power:engineDriveState().power,maxSpeed:engineDriveState().maxSpeed,smokeAlive:smokePool.alive,fireAlive:firePool.alive,shardsAlive:glassFx.alive,smokeMax:SMOKE_MAX,fireMax:FIRE_MAX,light:+engineLight.intensity.toFixed(2),lightVisible:engineLight.visible,alert:document.getElementById('engineWarn').textContent,alertClass:document.getElementById('engineWarn').className,hudHealth:document.getElementById('engineText').textContent,hudColor:document.getElementById('engineText').style.color,paint:carPaintMats.map(m=>m.color.getHexString())}}},glassState:{enumerable:true,get(){return {events:glassShatterEvents,shards:glassShardCount,active:glassActiveKey(),panes:Object.fromEntries(Object.entries(glassPanes).map(([k,v])=>[k,v.map(p=>({kind:p.kind,visible:p.mesh.visible,tris:p.mesh.geometry.attributes.position.count/3}))]))}}},timeOfDay:{enumerable:true,get(){return timeOfDay}},weather:{enumerable:true,get(){return weatherSnapshot()}}});
 Object.defineProperty(window.__lab,'circuit',{enumerable:true,get(){return {name:circuit.name,length:Math.round(circuit.length),width:circuit.halfWidth*2,start:{...circuit.start},toll:{...circuit.toll},bounds:{xMin:circuit.xMin,xMax:circuit.xMax,zMin:circuit.zMin,zMax:circuit.zMax},samples:circuit.samples.length,points:circuit.points.map(p=>[+p[0].toFixed(2),+p[1].toFixed(2)])};}});
@@ -4209,7 +4219,7 @@ Object.defineProperties(window.__lab,{
  menu:{enumerable:true,get(){return {open:startMenuEl.classList.contains('open'),view:menuView,vehicle:vehicleMode,pending:pendingGarageVehicle,prestart:document.body.classList.contains('prestart'),cards:Array.from(document.querySelectorAll('#garageVehicleGrid .vehicle-card')).map(b=>({vehicle:b.dataset.vehicle,selected:b.classList.contains('selected'),loading:b.classList.contains('loading'),sub:b.querySelector('small')?.textContent})),paintSelected:Array.from(document.querySelectorAll('#garagePaintGrid .paint-swatch')).findIndex(b=>b.classList.contains('selected')),paintCount:document.querySelectorAll('#garagePaintGrid .paint-swatch').length,garageMeta:document.getElementById('garageVehicleMeta')?.textContent,garageSub:document.getElementById('menuGarageSub')?.textContent}}},
  graphics:{enumerable:true,get(){const p=GRAPHICS_PRESETS[graphicsPreset]||GRAPHICS_PRESETS.high;return {preset:graphicsPreset,label:p.label,hdr:hdrEnabled,shadows:renderer.shadowMap.enabled,shadowSize:sun.shadow.mapSize.x,pixelRatio:+pixelRatio.toFixed(3),composer:!!composer,bloomStrength:bloomPass?+bloomPass.strength.toFixed(2):null,bloomThreshold:bloomPass?+bloomPass.threshold.toFixed(2):null,meta:document.getElementById('settingsPresetMeta')?.textContent,summary:document.getElementById('graphicsSummary')?.textContent,activePreset:Array.from(document.querySelectorAll('#graphicsPresetGroup button')).find(b=>b.classList.contains('active'))?.dataset.graphics,hdrLabel:document.getElementById('hdrToggle')?.textContent}}}
 });
-Object.defineProperty(window.__lab,'traffic',{enumerable:true,get(){return {count:traffic.length,motorway:motorway.name,looseWheels:trafficLooseWheels.length,debrisTraffic:debris.filter(m=>m.userData&&m.userData.fromTraffic).length,cars:traffic.map(a=>{const sb=a.sb;let pm=0,em=0,vm=0;for(let i=0;i<sb.P.length;i+=3){pm=Math.max(pm,Math.hypot(sb.P[i],sb.P[i+1],sb.P[i+2]));em=Math.max(em,Math.hypot(sb.E[i],sb.E[i+1],sb.E[i+2]));vm=Math.max(vm,Math.hypot(sb.V[i],sb.V[i+1],sb.V[i+2]))}return {id:a.id,type:a.type,color:a.colorHex,road:a.road,route:a.routeName,dir:a.dir,x:+a.x.toFixed(2),z:+a.z.toFixed(2),yaw:+a.yaw.toFixed(3),speed:+a.speed.toFixed(2),hits:a.hitCount,visible:a.group.visible,children:a.group.children.length,dmg:+a.dmg.toFixed(1),stun:+a.stun.toFixed(2),spin:+a.kyaw.toFixed(2),kv:[+a.kvx.toFixed(2),+a.kvz.toFixed(2)],awake:sb.awake,softMaxDisp:+sb.maxDisp.toFixed(3),softMoved:sb.moved,plasticMax:+pm.toFixed(3),elasticMax:+em.toFixed(3),velMax:+vm.toFixed(2),brokenBeams:sb.brokenCount,nodes:sb.lat.n,beams:sb.lat.B,deformMeshes:sb.targets?sb.targets.length:0,glassBroken:a.glassBroken,glassVisible:!a.glassBroken,wheelsDetached:a.wheels.filter(w=>w.userData.detached).length}})}}});
+Object.defineProperty(window.__lab,'traffic',{enumerable:true,get(){return {count:traffic.length,motorway:motorway.name,looseWheels:trafficLooseWheels.length,debrisTraffic:debris.filter(m=>m.userData&&m.userData.fromTraffic).length,cars:traffic.map(a=>{const sb=a.sb;let pm=0,em=0,vm=0;for(let i=0;i<sb.P.length;i+=3){pm=Math.max(pm,Math.hypot(sb.P[i],sb.P[i+1],sb.P[i+2]));em=Math.max(em,Math.hypot(sb.E[i],sb.E[i+1],sb.E[i+2]));vm=Math.max(vm,Math.hypot(sb.V[i],sb.V[i+1],sb.V[i+2]))}return {id:a.id,type:a.type,color:a.colorHex,road:a.road,route:a.routeName,dir:a.dir,laneX:a.laneX,x:+a.x.toFixed(2),z:+a.z.toFixed(2),yaw:+a.yaw.toFixed(3),speed:+a.speed.toFixed(2),hits:a.hitCount,visible:a.group.visible,children:a.group.children.length,dmg:+a.dmg.toFixed(1),stun:+a.stun.toFixed(2),disabled:a.disabled,spin:+a.kyaw.toFixed(2),kv:[+a.kvx.toFixed(2),+a.kvz.toFixed(2)],awake:sb.awake,softMaxDisp:+sb.maxDisp.toFixed(3),softMoved:sb.moved,plasticMax:+pm.toFixed(3),elasticMax:+em.toFixed(3),velMax:+vm.toFixed(2),brokenBeams:sb.brokenCount,nodes:sb.lat.n,beams:sb.lat.B,deformMeshes:sb.targets?sb.targets.length:0,glassBroken:a.glassBroken,glassVisible:!a.glassBroken,wheelsDetached:a.wheels.filter(w=>w.userData.detached).length}})}}});
 Object.defineProperty(window.__lab,'traction',{enumerable:true,get(){return {on:tractionControl,button:document.getElementById('toggleTraction')?.textContent}}});
 Object.defineProperty(window.__lab,'customization',{enumerable:true,get(){const t=activeTuning(),fx=upgradeEffects();return {vehicle:vehicleMode,paint:{index:activePaintState().index,name:currentPaintName(),hex:'#'+currentPaintHex().toString(16).padStart(6,'0'),mats:activePaintMats().map(m=>({name:m.name,color:'#'+m.color.getHexString(),roughness:+m.roughness.toFixed(2)})),debris:'#'+debrisPaintMat.color.getHexString()},upgrades:{...t},effects:{accel:+fx.accel.toFixed(2),speed:+fx.speed.toFixed(2),steer:+fx.steer.toFixed(2),grip:+fx.grip.toFixed(2),response:+fx.response.toFixed(2),brake:+fx.brake.toFixed(2)},buttons:{paint:document.getElementById('cyclePaint')?.textContent,engine:document.getElementById('upgradeEngine')?.textContent,handling:document.getElementById('upgradeHandling')?.textContent,brakes:document.getElementById('upgradeBrakes')?.textContent},all:{paint:Object.fromEntries(Object.keys(paintState).map(k=>[k,{index:paintState[k].index,name:paintPalette[paintState[k].index][0],mats:paintState[k].mats.length}])),upgrades:JSON.parse(JSON.stringify(tuning))}}}});
 loadCustomization();refreshCustomizationUI();loadGraphicsSettings();applyGraphicsPreset(graphicsPreset,false);setHDR(hdrEnabled,false);reset();syncWeatherUI();syncDrivingUI();syncGarageUI();updateGraphicsUI();requestAnimationFrame(loop);setTimeout(loadHeroCar,140);
