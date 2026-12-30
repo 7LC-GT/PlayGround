@@ -1641,6 +1641,9 @@ function buildSedan(src){
   }else{
    mesh.material=tuneSedanMaterial(mesh,mesh.material,mesh.material&&mesh.material.name||'');
   }
+  // OBJLoader emits non-indexed triangles (the body shell alone is ~296k split vertices). Merge identical
+  // position/normal/UV tuples so per-vertex soft-body deformation stays as fast as the other vehicles.
+  if(mesh.geometry&&!mesh.geometry.index&&!/^(tire|rim|disc_brake|brake_pad)_/.test(mesh.name||''))mesh.geometry=mergeVertices(mesh.geometry,1e-4);
  }
  const wheelBuckets=[[],[],[],[]],bodyGroup=new THREE.Group();bodyGroup.name='sedanBody';
  for(const mesh of meshes){
@@ -1671,7 +1674,7 @@ function buildSedan(src){
  car.scale.setScalar(SEDAN_SCALE);car.rotation.y=Math.PI;
  car.visible=(vehicleMode==='sedan');
  sedanWheels=wheels;sedanBodyMeshes=bodyMeshes;
- sedanDeformDefs=deformable.map(mesh=>({mesh,rot:-1,scale:SEDAN_SCALE,offset:[0,0,0]}));
+ sedanDeformDefs=deformable.map(mesh=>({mesh,rot:-1,scale:SEDAN_SCALE,offset:[0,0,0],crumple:mesh.name==='sedan_body_mesh'}));
  sedanCar=car;carRoot.add(car);
  prepareGlassForVehicle('sedan',car);
  appendGlassDeformDefs(sedanDeformDefs,'sedan',-1,SEDAN_SCALE,[0,0,0]);
@@ -2239,7 +2242,8 @@ function makeDeformTarget(defs){
   const mesh=d.mesh,pos=mesh.geometry.attributes.position,n=pos.count;
   // Very dense rigid detail meshes (e.g. the 100k+ triangle honeycomb grilles) are carried by the sampled crush
   // field instead of per-vertex truss/trilinear work, keeping high-speed impacts smooth without leaving them behind.
-  if(n>80000){
+  // A vehicle's painted body shell can explicitly opt out (crumple:true) even when its non-indexed OBJ vertex count is high.
+  if(n>80000&&d.crumple!==true){
    const arr=pos.array,rot=d.rot,sc=d.scale,off=d.offset||[0,0,0];
    let minX=1e9,maxX=-1e9,minY=1e9,maxY=-1e9,minZ=1e9,maxZ=-1e9;
    for(let k=0;k<n*3;k+=3){const x=arr[k],y=arr[k+1],z=arr[k+2];if(x<minX)minX=x;if(x>maxX)maxX=x;if(y<minY)minY=y;if(y>maxY)maxY=y;if(z<minZ)minZ=z;if(z>maxZ)maxZ=z}
