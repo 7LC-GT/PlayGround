@@ -168,7 +168,7 @@ async function boot() {
     const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererName = (dbgInfo ? gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
     const softwareGL = /SwiftShader|llvmpipe|Software/i.test(rendererName);
-    const pixelRatio = softwareGL ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const pixelRatio = softwareGL ? 1 : Math.min(window.devicePixelRatio || 1, TOUCH_UI ? 1.25 : 1.5);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
@@ -403,7 +403,7 @@ function readPlayerInput() {
   const left = (k.has('KeyA') || k.has('ArrowLeft') || t.left) ? 1 : 0;
   const right = (k.has('KeyD') || k.has('ArrowRight') || t.right) ? 1 : 0;
   const handbrake = (k.has('Space') || t.handbrake) ? 1 : 0;
-  return { throttle, brake, steer: right - left, handbrake };
+  return { throttle, brake, steer: left - right, handbrake };
 }
 
 const _inp = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
@@ -525,8 +525,12 @@ function createRivals(ev, ed) {
   for (let i = 0; i < ev.rivals; i++) {
     const def = RIVAL_DEFS[i % RIVAL_DEFS.length];
     const v = new Vehicle(scene, {
-      color: def.color, stripe: def.stripe, accent: def.accent, plate: `DH ${200 + i * 37} · FR`, simple: true, isPlayer: false,
+      color: def.color, stripe: def.stripe, accent: def.accent, plate: `DH ${200 + i * 37} · FR`,
+      model: 'nocturne-street', simple: true, isPlayer: false,
     });
+    // Rivals share the street-car template; only let the body shell cast a
+    // cheap grounding shadow instead of every wheel/lamp mesh.
+    v.root.traverse((o) => { if (o.isMesh) o.castShadow = o.material?.name === 'Paint' || o.material?.name === 'BodyOpaque'; });
     let startDist = 0, lateral;
     if (closed) {
       lateral = i % 2 === 0 ? 1.8 : -1.8;
@@ -626,13 +630,9 @@ function removeRivals() {
   if (!race || !race.rivals) return;
   for (const r of race.rivals) {
     scene.remove(r.vehicle.root);
-    r.vehicle.root.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.material) {
-        const mats = Array.isArray(o.material) ? o.material : [o.material];
-        for (const m of mats) m.dispose();
-      }
-    });
+    // Loaded models share template geometries/materials with traffic and the
+    // player, so only dispose the per-vehicle cloned materials.
+    r.vehicle.model.dispose?.();
   }
   race.rivals = null;
 }
@@ -2190,23 +2190,48 @@ function frame(now) {
     }
   }
 
-  // Adaptive quality for software rasterisers: if the frame rate is very low,
-  // trade resolution and shadow detail for responsiveness.
-  if (softwareRenderer && game.mode !== 'menu') {
+  // Adaptive quality: if the frame rate drops, trade resolution, bloom and
+  // shadow detail for responsiveness. Software rasterisers react quickly;
+  // GPU hardware only steps down after a sustained slow window.
+  if (game.mode !== 'menu' && !game.paused && !document.hidden) {
     perf.frames++; perf.time += rawDt;
-    if (perf.frames >= 8) {
+    if (softwareRenderer) {
+      if (perf.frames >= 8) {
+        const fps = perf.frames / Math.max(0.001, perf.time);
+        perf.frames = 0; perf.time = 0;
+        if (fps < 24 && !perf.low) {
+          perf.low = true;
+          rendererRef.setPixelRatio(0.68);
+          rendererRef.setSize(window.innerWidth, window.innerHeight);
+          rendererRef.shadowMap.enabled = false;
+          if (world.sun) world.sun.castShadow = false;
+        } else if (fps < 10 && !perf.lower) {
+          perf.lower = true;
+          rendererRef.setPixelRatio(0.5);
+          rendererRef.setSize(window.innerWidth, window.innerHeight);
+        }
+      }
+    } else if (perf.frames >= 100) {
       const fps = perf.frames / Math.max(0.001, perf.time);
       perf.frames = 0; perf.time = 0;
-      if (fps < 24 && !perf.low) {
+      if (fps < 38 && !perf.low) {
         perf.low = true;
-        rendererRef.setPixelRatio(0.68);
+        const pr = Math.max(0.8, rendererRef.getPixelRatio() * 0.8);
+        rendererRef.setPixelRatio(pr);
         rendererRef.setSize(window.innerWidth, window.innerHeight);
-        rendererRef.shadowMap.enabled = false;
-        if (world.sun) world.sun.castShadow = false;
-      } else if (fps < 10 && !perf.lower) {
+        if (composer) {
+          composer.setPixelRatio(pr);
+          composer.setSize(window.innerWidth, window.innerHeight);
+        }
+      } else if (fps < 26 && perf.low && !perf.lower) {
         perf.lower = true;
-        rendererRef.setPixelRatio(0.5);
+        if (bloomPass) bloomPass.enabled = false;
+        rendererRef.setPixelRatio(Math.max(0.68, rendererRef.getPixelRatio() * 0.85));
         rendererRef.setSize(window.innerWidth, window.innerHeight);
+        if (composer) {
+          composer.setPixelRatio(rendererRef.getPixelRatio());
+          composer.setSize(window.innerWidth, window.innerHeight);
+        }
       }
     }
   }

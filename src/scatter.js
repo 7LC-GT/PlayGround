@@ -151,20 +151,22 @@ export function buildScatter(world) {
 
   // ---------- Geometries ----------
   const cypFoliage = mergeGeometries([
-    normalizeGeo(new THREE.ConeGeometry(1.0, 4.6, 7).translate(0, 3.5, 0)),
-    normalizeGeo(new THREE.ConeGeometry(0.78, 3.4, 7).translate(0, 5.8, 0)),
-    normalizeGeo(new THREE.ConeGeometry(0.5, 2.5, 7).translate(0, 7.6, 0)),
-    normalizeGeo(new THREE.CylinderGeometry(0.55, 0.95, 1.2, 7).translate(0, 1.4, 0)),
+    normalizeGeo(new THREE.ConeGeometry(1.0, 4.6, 6).translate(0, 3.5, 0)),
+    normalizeGeo(new THREE.ConeGeometry(0.78, 3.4, 6).translate(0, 5.8, 0)),
+    normalizeGeo(new THREE.ConeGeometry(0.5, 2.5, 6).translate(0, 7.6, 0)),
+    normalizeGeo(new THREE.CylinderGeometry(0.55, 0.95, 1.2, 6).translate(0, 1.4, 0)),
   ]);
   const cypTrunk = normalizeGeo(new THREE.CylinderGeometry(0.16, 0.24, 1.8, 6).translate(0, 0.9, 0));
+  // Low-detail icosahedra keep the stylised canopy silhouette but cut the
+  // 250-tree crown from 80k triangles to 20k (and its shadow pass likewise).
   const broadCrown = mergeGeometries([
-    normalizeGeo(new THREE.IcosahedronGeometry(2.35, 1).scale(1.15, 0.9, 1.15).translate(0, 5.25, 0)),
-    normalizeGeo(new THREE.IcosahedronGeometry(1.75, 1).scale(1.05, 0.92, 1.0).translate(1.55, 4.55, 0.45)),
-    normalizeGeo(new THREE.IcosahedronGeometry(1.65, 1).scale(1.05, 0.88, 1.1).translate(-1.45, 4.65, -0.55)),
-    normalizeGeo(new THREE.IcosahedronGeometry(1.5, 1).translate(0.15, 6.65, -0.3)),
+    normalizeGeo(new THREE.IcosahedronGeometry(2.35, 0).scale(1.15, 0.9, 1.15).translate(0, 5.25, 0)),
+    normalizeGeo(new THREE.IcosahedronGeometry(1.75, 0).scale(1.05, 0.92, 1.0).translate(1.55, 4.55, 0.45)),
+    normalizeGeo(new THREE.IcosahedronGeometry(1.65, 0).scale(1.05, 0.88, 1.1).translate(-1.45, 4.65, -0.55)),
+    normalizeGeo(new THREE.IcosahedronGeometry(1.5, 0).translate(0.15, 6.65, -0.3)),
   ]);
-  const broadTrunk = normalizeGeo(new THREE.CylinderGeometry(0.25, 0.42, 3.6, 8).translate(0, 1.8, 0));
-  const shrubGeo = normalizeGeo(new THREE.IcosahedronGeometry(0.95, 1).scale(1.15, 0.72, 1.1).translate(0, 0.55, 0));
+  const broadTrunk = normalizeGeo(new THREE.CylinderGeometry(0.25, 0.42, 3.6, 6).translate(0, 1.8, 0));
+  const shrubGeo = normalizeGeo(new THREE.IcosahedronGeometry(0.95, 0).scale(1.15, 0.72, 1.1).translate(0, 0.55, 0));
 
   const foliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.3 });
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4f3b29, roughness: 0.95 });

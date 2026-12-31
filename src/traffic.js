@@ -146,7 +146,7 @@ export class TrafficCars {
       this._place(it, dt, false, lightBoost);
       if (playerP) {
         const pdx = it.x - playerP.x, pdz = it.z - playerP.z;
-        it.vehicle.root.visible = this.visible && pdx * pdx + pdz * pdz < 550 * 550;
+        it.vehicle.root.visible = this.visible && pdx * pdx + pdz * pdz < 430 * 430;
       }
     }
   }

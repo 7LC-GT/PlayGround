@@ -17,6 +17,219 @@ const CAR_MODEL_FILES = {
 const carTemplates = new Map();
 let carPreload = null;
 
+// ---------------------------------------------------------------------------
+// Template compaction
+// The cooked GLBs contain one mesh per material per rigid part (26–31 draw
+// calls per car). Before any car is cloned we bake the small non-paint
+// materials into vertex-coloured bucket materials and collapse every rigid
+// group down to a handful of shared meshes. The visual result is unchanged
+// for the hero car and a big draw-call/triangle saving for traffic & rivals.
+// ---------------------------------------------------------------------------
+function makeBucketMaterial(name, opts = {}) {
+  const mat = new THREE.MeshStandardMaterial({
+    name, color: 0xffffff, vertexColors: true, roughness: 0.55, metalness: 0.25, envMapIntensity: 0.9,
+    ...opts,
+  });
+  return mat;
+}
+
+function compactTemplate(gltf, key) {
+  const scene = gltf.scene;
+  scene.updateMatrixWorld(true);
+  const isRace = key === 'nocturne-race';
+  const body = scene.getObjectByName('Body');
+  const wheels = ['FL', 'FR', 'RL', 'RR'].map((n) => ({
+    pivot: scene.getObjectByName(`Wheel${n}`),
+    spin: scene.getObjectByName(`Wheel${n}_Spin`),
+  })).filter((w) => w.pivot && w.spin);
+
+  const defaultColors = {
+    Seats: 0x24211f,
+    SteeringWheel: 0x15161a,
+    Vents: 0x14161a,
+    Underbody: 0x08090b,
+    InteriorDark: 0x101115,
+    Blower: 0x1b1d22,
+    BlowerFlap: 0x6a6e77,
+    LightHousing: 0x08090a,
+    Metal: 0x9aa0aa,
+  };
+  const colorOf = (mesh) => {
+    const mat = mesh.material;
+    const name = mat?.name;
+    if (name && defaultColors[name] != null && (!mat.color || mat.color.getHex() === 0xffffff)) {
+      return new THREE.Color(defaultColors[name]);
+    }
+    return mat?.color ? mat.color.clone() : new THREE.Color(0x888888);
+  };
+
+  // Pull geometries out of a group and merge them into buckets.
+  function compactGroup(group, bucketSpecs, extraItems = []) {
+    const items = [];
+    group.updateWorldMatrix(true, true);
+    const inv = group.matrixWorld.clone().invert();
+    for (const child of [...group.children]) {
+      if (!child.isMesh) continue;
+      child.updateWorldMatrix(true, false);
+      items.push({ mesh: child, rel: new THREE.Matrix4().multiplyMatrices(inv, child.matrixWorld) });
+      group.remove(child);
+    }
+    for (const ex of extraItems) {
+      ex.mesh.updateWorldMatrix(true, false);
+      items.push({ mesh: ex.mesh, rel: new THREE.Matrix4().multiplyMatrices(inv, ex.mesh.matrixWorld) });
+      ex.from.remove(ex.mesh);
+    }
+
+    const byBucket = new Map();
+    for (const it of items) {
+      const matName = it.mesh.material?.name;
+      let bucketKey = null;
+      for (const [bKey, spec] of Object.entries(bucketSpecs)) {
+        if (spec.sources.includes(matName)) { bucketKey = bKey; break; }
+      }
+      if (!bucketKey) {
+        // Keep unexpected materials intact rather than losing parts.
+        const key2 = matName || 'Misc';
+        bucketSpecs[key2] = { keepMaterial: it.mesh.material, keepUv: !!it.mesh.material?.map, single: true };
+        bucketKey = key2;
+      }
+      let arr = byBucket.get(bucketKey);
+      if (!arr) { arr = []; byBucket.set(bucketKey, arr); }
+      arr.push(it);
+    }
+
+    // The source GLBs use KHR_mesh_quantization (normalised int16 positions /
+    // int8 normals). Baking a node matrix into those raw integer arrays
+    // overflows, so decode every attribute to float32 first.
+    const _v = new THREE.Vector3();
+    const _n = new THREE.Vector3();
+    function bakeGeometry(src, matrix, allowUv, color) {
+      const posAttr = src.attributes.position;
+      if (!posAttr) return null;
+      const index = src.index ? src.index.array : null;
+      const count = index ? index.length : posAttr.count;
+      const positions = new Float32Array(count * 3);
+      const normals = new Float32Array(count * 3);
+      const uvs = allowUv ? new Float32Array(count * 2) : null;
+      const colors = color ? new Float32Array(count * 3) : null;
+      const normalMat = new THREE.Matrix3().getNormalMatrix(matrix);
+      const nrmAttr = src.attributes.normal;
+      const uvAttr = src.attributes.uv;
+      for (let i = 0; i < count; i++) {
+        const vi = index ? index[i] : i;
+        _v.set(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi)).applyMatrix4(matrix);
+        positions[i * 3] = _v.x; positions[i * 3 + 1] = _v.y; positions[i * 3 + 2] = _v.z;
+        if (nrmAttr) {
+          _n.set(nrmAttr.getX(vi), nrmAttr.getY(vi), nrmAttr.getZ(vi)).applyMatrix3(normalMat);
+          if (_n.lengthSq() > 1e-12) _n.normalize(); else _n.set(0, 1, 0);
+        } else {
+          _n.set(0, 1, 0);
+        }
+        normals[i * 3] = _n.x; normals[i * 3 + 1] = _n.y; normals[i * 3 + 2] = _n.z;
+        if (uvs) {
+          uvs[i * 2] = uvAttr ? uvAttr.getX(vi) : 0;
+          uvs[i * 2 + 1] = uvAttr ? uvAttr.getY(vi) : 0;
+        }
+        if (colors) {
+          colors[i * 3] = color.r; colors[i * 3 + 1] = color.g; colors[i * 3 + 2] = color.b;
+        }
+      }
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      out.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+      if (uvs) out.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      if (colors) out.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      return out;
+    }
+
+    for (const [bKey, list] of byBucket) {
+      const spec = bucketSpecs[bKey];
+      const geos = [];
+      for (const it of list) {
+        const mesh = it.mesh;
+        const allowUv = !!spec.keepUv;
+        const g = bakeGeometry(mesh.geometry, it.rel, allowUv, spec.color ? colorOf(mesh) : null);
+        if (!g) continue;
+        geos.push(g);
+      }
+      if (!geos.length) continue;
+      const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+      if (!merged) { console.warn('[Nocturne GT3] merge failed for', bKey); continue; }
+      if (geos.length > 1) for (const g of geos) g.dispose();
+      const mat = spec.keepMaterial || spec.material;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.name = `Nocturne_${bKey}`;
+      const cast = spec.cast !== undefined ? spec.cast : true;
+      mesh.castShadow = cast;
+      mesh.userData.castShadow = cast;
+      mesh.receiveShadow = false;
+      if (mat.name === 'Glass' || mat.name === 'LightGlass') mesh.renderOrder = 2;
+      group.add(mesh);
+    }
+  }
+
+  const bodyOpaque = makeBucketMaterial('BodyOpaque', { roughness: 0.52, metalness: 0.28 });
+  const wheelSingle = makeBucketMaterial('WheelSpin', { roughness: 0.58, metalness: 0.38, envMapIntensity: 0.8 });
+  const rimMetal = makeBucketMaterial('RimMetal', { roughness: 0.28, metalness: 0.82, envMapIntensity: 1.0 });
+
+  // Gather all calipers from the wheel pivots so they can be baked into the
+  // static body (a tiny 24–32 triangle part that used to cost 4 draw calls).
+  const caliperExtras = [];
+  for (const w of wheels) {
+    const c = w.pivot.children.find((ch) => ch.isMesh && ch.material?.name === 'Caliper');
+    if (c) caliperExtras.push({ mesh: c, from: w.pivot });
+  }
+
+  if (body) {
+    const bodyBuckets = isRace ? {
+      Paint: { sources: ['Paint'], keepMaterial: scene.getObjectByName('body_Paint')?.material || undefined, cast: true },
+      BodyOpaque: { sources: ['LightHousing', 'Underbody', 'Metal', 'Blower', 'BlowerFlap', 'InteriorDark', 'Seats', 'SteeringWheel', 'Caliper'], color: true, material: bodyOpaque, cast: true },
+      Vents: { sources: ['Vents'], keepUv: true, keepMaterial: scene.getObjectByName('body_Vents')?.material || undefined, cast: false },
+      Glass: { sources: ['Glass'], keepMaterial: scene.getObjectByName('body_Glass')?.material || undefined, cast: false },
+      LightGlass: { sources: ['LightGlass'], keepMaterial: scene.getObjectByName('body_LightGlass')?.material || undefined, cast: false },
+      Headlight: { sources: ['Headlight'], keepMaterial: scene.getObjectByName('body_Headlight')?.material || undefined, keepUv: true, cast: false },
+      Taillight: { sources: ['Taillight'], keepMaterial: scene.getObjectByName('body_Taillight')?.material || undefined, cast: false },
+      Indicator: { sources: ['Indicator'], keepMaterial: scene.getObjectByName('body_Indicator')?.material || undefined, cast: false },
+    } : {
+      Paint: { sources: ['Paint'], cast: true },
+      BodyOpaque: { sources: ['LightHousing', 'Underbody', 'Vents', 'Metal', 'Caliper'], color: true, material: bodyOpaque, cast: true },
+      Glass: { sources: ['Glass'], cast: false },
+      LightGlass: { sources: ['LightGlass'], cast: false },
+      Headlight: { sources: ['Headlight'], keepUv: true, cast: false },
+      Taillight: { sources: ['Taillight'], cast: false },
+      Indicator: { sources: ['Indicator'], cast: false },
+    };
+    // Resolve kept materials from the actual meshes before we detach them.
+    // Vertex-coloured buckets use their shared bucket material instead.
+    const resolve = (spec) => {
+      if (!spec.keepMaterial && !spec.color) {
+        for (const child of body.children) {
+          if (child.isMesh && spec.sources.includes(child.material?.name)) { spec.keepMaterial = child.material; return; }
+        }
+      }
+    };
+    for (const spec of Object.values(bodyBuckets)) resolve(spec);
+    compactGroup(body, bodyBuckets, caliperExtras);
+  }
+
+  for (const w of wheels) {
+    if (isRace) {
+      const tyreMat = w.spin.children.find((ch) => ch.isMesh && ch.material?.name === 'Tyre')?.material;
+      const wheelBuckets = {
+        Tyre: { sources: ['Tyre'], keepMaterial: tyreMat, cast: true },
+        RimMetal: { sources: ['Rim', 'BrakeDisc'], color: true, material: rimMetal, cast: false },
+      };
+      compactGroup(w.spin, wheelBuckets, []);
+    } else {
+      const wheelBuckets = {
+        WheelSpin: { sources: ['Tyre', 'Rim', 'BrakeDisc', 'Caliper'], color: true, material: wheelSingle, cast: false },
+      };
+      compactGroup(w.spin, wheelBuckets, []);
+    }
+  }
+  return scene;
+}
+
 export function preloadCarModels() {
   if (carPreload) return carPreload;
   carPreload = (async () => {
@@ -26,7 +239,7 @@ export function preloadCarModels() {
     const jobs = Object.entries(CAR_MODEL_FILES).map(async ([key, file]) => {
       try {
         const gltf = await loader.loadAsync(`${base}${file}`);
-        carTemplates.set(key, { scene: gltf.scene });
+        carTemplates.set(key, { scene: compactTemplate(gltf, key) });
       } catch (err) {
         console.warn(`[Nocturne GT3] Could not load ${key}, using fallback model.`, err);
       }
@@ -66,7 +279,7 @@ function createLoadedCarModel(template, opts = {}) {
     if (!o.isMesh) return;
     const name = o.material?.name;
     if (name && overrides[name]) o.material = overrides[name];
-    o.castShadow = true;
+    o.castShadow = o.userData.castShadow !== undefined ? o.userData.castShadow : true;
     o.receiveShadow = false;
     // Mirror-clear and other double-sided glass helps the cabin read better.
     if (name === 'LightGlass' || name === 'Glass') o.renderOrder = 2;
@@ -83,10 +296,12 @@ function createLoadedCarModel(template, opts = {}) {
     if (pivot && spin) wheels.push({ pivot, spin, outer, front });
   }
 
+  const ownedMats = [paint, headMat, tailMat, amberMat, drlMat, reverseMat];
   return {
     root, body, wheels,
     mats: { paint, tailMat, reverseMat, headMat, drlMat, glass, accentMat, amberMat },
     dims: { length: 4.68, width: 2.18, height: 1.12 },
+    dispose() { for (const m of ownedMats) m.dispose(); },
   };
 }
 
@@ -443,5 +658,14 @@ function createFallbackCarModel({ color = 0x1747c8, stripe = 0xf4f1e8, accent = 
   return {
     root, body, wheels, mats: { paint, tailMat, reverseMat, headMat, drlMat, glass, accentMat, amberMat },
     dims: { length: 4.62, width: 1.98, height: 1.46 },
+    dispose() {
+      const geos = new Set(), mats = new Set();
+      root.traverse((o) => {
+        if (o.geometry) geos.add(o.geometry);
+        if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => mats.add(m));
+      });
+      geos.forEach((g) => g.dispose());
+      mats.forEach((m) => m.dispose());
+    },
   };
 }

@@ -132,6 +132,89 @@ export class World {
     buildLandmarks(this);
     buildScatter(this);
     this.buildEnvironment();
+    this.mergeStaticGeometry();
+  }
+
+  // Collapse the hundreds of loose static Builder/prop meshes into one mesh
+  // per material (and shadow/render mode). Draw calls for the valley drop by
+  // roughly two thirds while the rendered result stays identical.
+  mergeStaticGeometry() {
+    const scene = this.scene;
+    scene.updateMatrixWorld(true);
+    const buckets = new Map();
+    const isDynamic = (o) => {
+      let p = o;
+      while (p) { if (p.userData && p.userData.dynamic) return true; p = p.parent; }
+      return false;
+    };
+    const skipSet = new Set([this.skyMesh, this.terrain, this.lake, this.flare]);
+    scene.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || skipSet.has(o)) return;
+      if (isDynamic(o)) return;
+      const mat = o.material;
+      if (!mat || Array.isArray(mat) || !mat.isMaterial) return;
+      // Keep textured panels (unique sign/banner maps) and shader/transparent
+      // materials as-is; merge the opaque untextured architecture palette.
+      if (mat.transparent || mat.isShaderMaterial || mat.vertexColors || mat.map) return;
+      if (!(mat.isMeshStandardMaterial || mat.isMeshBasicMaterial || mat.isMeshPhysicalMaterial)) return;
+      if (mat.depthWrite === false || mat.blending !== THREE.NormalBlending) return;
+      const g = o.geometry;
+      if (!g || !g.attributes.position || g.morphAttributes && Object.keys(g.morphAttributes).length) return;
+      if (o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) return;
+      if (g.attributes.position.count > 120000) return;
+      const key = `${mat.uuid}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${o.renderOrder}|${o.frustumCulled ? 1 : 0}`;
+      let arr = buckets.get(key);
+      if (!arr) { arr = { mat, entries: [] }; buckets.set(key, arr); }
+      arr.entries.push(o);
+    });
+
+    const removed = [];
+    const removedGeos = new Set();
+    let mergedGroups = 0;
+    for (const { mat, entries } of buckets.values()) {
+      if (entries.length < 2) continue;
+      // Mountains/terrain-style coloured or huge custom geometry stays alone.
+      const geos = [];
+      for (const mesh of entries) {
+        let g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+        // Work in world space; matrixWorld was updated above.
+        g.applyMatrix4(mesh.matrixWorld);
+        for (const name of Object.keys(g.attributes)) {
+          if (name !== 'position' && name !== 'normal' && name !== 'uv') g.deleteAttribute(name);
+        }
+        if (!g.attributes.normal) g.computeVertexNormals();
+        if (!g.attributes.uv) {
+          g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        }
+        geos.push(g);
+      }
+      const merged = geos.length > 1 ? mergeGeometries(geos, false) : geos[0];
+      for (const g of geos) if (g !== merged) g.dispose();
+      if (!merged) continue;
+      const first = entries[0];
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.name = `Static_${mat.name || 'mat'}`;
+      mesh.castShadow = first.castShadow;
+      mesh.receiveShadow = first.receiveShadow;
+      mesh.renderOrder = first.renderOrder;
+      mesh.frustumCulled = first.frustumCulled;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      scene.add(mesh);
+      for (const src of entries) {
+        if (src.parent) src.parent.remove(src);
+        removed.push(src);
+        removedGeos.add(src.geometry);
+      }
+      mergedGroups++;
+    }
+    // Release GPU buffers for the source meshes that are no longer referenced.
+    if (removed.length) {
+      const liveGeos = new Set();
+      scene.traverse((o) => { if (o.isMesh && o.geometry) liveGeos.add(o.geometry); });
+      for (const g of removedGeos) if (!liveGeos.has(g)) g.dispose();
+    }
+    this.staticMergeStats = { mergedGroups, collapsedMeshes: removed.length };
   }
 
   makeTextures() {
@@ -257,7 +340,10 @@ export class World {
     const isSoftware = /SwiftShader|llvmpipe|Software/i.test(rendererName);
     this.isSoftware = isSoftware;
     this.rendererName = rendererName;
-    sun.shadow.mapSize.set(isSoftware ? 1024 : 2048, isSoftware ? 1024 : 2048);
+    const lowPower = isSoftware || ((navigator.hardwareConcurrency || 8) <= 4)
+      || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
+    const shadowRes = isSoftware ? 1024 : lowPower ? 1024 : 2048;
+    sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
     sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
     sun.shadow.camera.near = 20; sun.shadow.camera.far = 520;

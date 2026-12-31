@@ -57,6 +57,7 @@ function buildWindmill(world) {
     pivot.buckets.clear();
   }
   bb.build(blades, world.materials, { cast: true, receive: false });
+  blades.userData.dynamic = true;
   blades.position.set(x + Math.sin(0.45) * 2.6, y + 11.5, z + Math.cos(0.45) * 2.6);
   blades.rotation.y = 0.45;
   world.scene.add(blades);
@@ -134,6 +135,7 @@ function buildFarmsteads(world) {
 
 function buildBalloon(world, { x, z, alt, scale = 1, seed = 0, phase = 0 }) {
   const group = new THREE.Group();
+  group.userData.dynamic = true;
   const tex = TX.makeBalloonTexture(seed);
   const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.65, metalness: 0.0, envMapIntensity: 0.6 });
   const env = new THREE.Mesh(new THREE.SphereGeometry(8.5, 28, 22), mat);

@@ -84,6 +84,7 @@ export function buildEventMarkers(world) {
     world.eventStartInfo[ev.id] = { x: p.x, z: p.z, y, heading, idx: info.idx, cum: info.cum };
 
     const group = new THREE.Group();
+    group.userData.dynamic = true;
     group.position.set(p.x, y + 0.08, p.z);
     const color = new THREE.Color(ev.accent);
     // light beam
