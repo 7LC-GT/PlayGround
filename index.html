@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1326" />
+  <meta name="description" content="Driving Horizons: France — an open-world racing festival through the golden-hour Vallée de Lumière." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1326'/%3E%3Cpath d='M12 46 26 16h10L22 46Zm20 0 14-30h10L32 46Z' fill='%23ffd24a'/%3E%3C/svg%3E" />
+  <title>Driving Horizons: France</title>
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+    <div id="cinema-bars"><i class="top"></i><i class="bottom"></i></div>
+
+    <!-- ======================= HUD ======================= -->
+    <div id="hud" class="hidden">
+      <div class="hud-top-left">
+        <div class="hud-brand glass-lite">
+          <svg class="brand-chev" viewBox="0 0 34 24" aria-hidden="true"><path d="M2 20 L12 4 L18 4 L8 20 Z M16 20 L26 4 L32 4 L22 20 Z" fill="currentColor"/></svg>
+          <span>DRIVING HORIZONS</span><b>FRANCE</b>
+        </div>
+      </div>
+
+      <div class="hud-top-center">
+        <div id="event-hud" class="event-hud hidden">
+          <div class="event-hud-head">
+            <span id="race-tag" class="tag-pill">ROAD RACING</span>
+            <span id="race-name" class="race-name">Lavender Circuit</span>
+          </div>
+          <div class="event-hud-main">
+            <span id="race-lap" class="race-lap">LAP 1/2</span>
+            <span id="race-time" class="race-time">00:00.000</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-top-right">
+        <div class="hdr-chip" title="Permanent High Dynamic Range pipeline">
+          <i class="hdr-dot"></i><span>HDR</span><small>PERMANENT · ACES</small>
+        </div>
+        <div class="credits-chip">
+          <small>CREDITS</small><span id="credits-val">12,500</span>
+        </div>
+        <button id="audio-btn" class="icon-btn" aria-label="Toggle sound" title="Toggle sound (V)">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4Zm-2.5-9v2.1a7 7 0 0 1 0 13.8V21a9 9 0 0 0 0-18Z" fill="currentColor"/></svg>
+        </button>
+        <button id="map-btn" class="icon-btn" aria-label="Open map" title="Open map (M)">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M15 4 9 6 3 4v16l6-2 6 2 6-2V2l-6 2Zm-6 0 6 2v14l-6-2V4Z" fill="currentColor"/></svg>
+        </button>
+      </div>
+
+      <div class="free-panel" id="free-panel">
+        <div class="next-event glass" id="next-event">
+          <div class="ne-head"><span class="ne-kicker">NEAREST EVENT</span><span id="ne-dist">0 m</span></div>
+          <div class="ne-body">
+            <div class="ne-icon" id="ne-icon"></div>
+            <div class="ne-text"><b id="ne-name">Lavender Circuit</b><span id="ne-tag">ROAD RACING · 2 LAPS</span></div>
+            <div class="ne-arrow" id="ne-arrow"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 3 4 21l8-5 8 5-8-18Z" fill="currentColor"/></svg></div>
+          </div>
+        </div>
+        <div class="skill-chain" id="skill-chain">
+          <div class="skill-head"><span>SKILL CHAIN</span><b id="skill-mult">x1.0</b></div>
+          <div class="skill-score" id="skill-score">0</div>
+          <div class="skill-sub" id="skill-sub">DRIFT TO BUILD A CHAIN</div>
+        </div>
+      </div>
+
+      <div class="race-panel" id="race-panel">
+        <div class="board glass" id="leaderboard"></div>
+        <div class="targets glass" id="targets"></div>
+      </div>
+
+      <div class="minimap-wrap">
+        <div class="minimap-frame">
+          <canvas id="minimap" width="440" height="440"></canvas>
+          <div class="minimap-n">N</div>
+          <div class="minimap-ring"></div>
+        </div>
+        <div class="region-chip glass-lite"><span class="tricolor-dot"></span><span id="region-name">Festival de la Lumière</span></div>
+      </div>
+
+      <div class="speedo-wrap">
+        <div class="speedo glass">
+          <svg class="speedo-arc" viewBox="0 0 260 150" aria-hidden="true">
+            <defs>
+              <linearGradient id="rpmGrad" x1="0" y1="1" x2="1" y2="0">
+                <stop offset="0" stop-color="#ffe07a"/><stop offset=".6" stop-color="#ffb347"/><stop offset="1" stop-color="#ff4a3d"/>
+              </linearGradient>
+            </defs>
+            <path class="arc-bg" d="M 30 134 A 100 100 0 0 1 230 134" />
+            <path id="rpm-arc" class="arc-fg" d="M 30 134 A 100 100 0 0 1 230 134" />
+            <g id="rpm-ticks"></g>
+          </svg>
+          <div class="speed-readout"><span id="speed-val">0</span><span class="unit">KM/H</span></div>
+          <div class="speedo-bottom">
+            <div class="gear-box"><small>GEAR</small><span id="gear-val">1</span></div>
+            <div class="car-meta"><span id="surface-val">ASPHALT</span><small>DH GT 512 · 4.0 V8</small></div>
+            <div class="rpm-meta"><span id="rpm-val">950</span><small>RPM</small></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="prompt" class="prompt hidden">
+        <span class="keycap">E</span><span class="prompt-text">Enter <b id="prompt-event">Lavender Circuit</b></span>
+      </div>
+
+      <div id="countdown" class="countdown hidden"></div>
+      <div id="toasts" class="toasts"></div>
+      <div class="hud-hints"><span><kbd>E</kbd> Events</span><span><kbd>M</kbd> Map</span><span><kbd>C</kbd> Camera</span><span><kbd>R</kbd> Reset</span><span><kbd>Esc</kbd> Pause</span></div>
+    </div>
+
+    <!-- ======================= MENU ======================= -->
+    <div id="menu" class="hidden">
+      <div class="menu-shade"></div>
+      <header class="menu-top">
+        <div class="brand-lockup">
+          <svg class="brand-chev" viewBox="0 0 34 24" aria-hidden="true"><path d="M2 20 L12 4 L18 4 L8 20 Z M16 20 L26 4 L32 4 L22 20 Z" fill="currentColor"/></svg>
+          <span>DRIVING HORIZONS</span><em>FRANCE</em>
+        </div>
+        <div class="menu-top-right">
+          <span class="hdr-pill"><i></i>HDR PERMANENT</span>
+          <span class="edition">OPEN WORLD · ÉDITION LUMIÈRE</span>
+        </div>
+      </header>
+      <main class="menu-main">
+        <div class="menu-eyebrow"><span class="tricolor"></span> LA VALLÉE DE LUMIÈRE · GOLDEN HOUR</div>
+        <h1 class="hero" aria-label="Driving Horizons France">
+          <span class="hero-a">DRIVING</span>
+          <span class="hero-b">HORIZONS</span>
+        </h1>
+        <div class="hero-country">
+          <span class="flag"><i></i><i></i><i></i></span>
+          <span class="country-name">FRANCE</span>
+          <small>Le monde ouvert a une nouvelle lumière.</small>
+        </div>
+        <p class="menu-desc">Six racing events. One endless golden hour. Tear through lavender plateaus, sunlit vineyards and the stone streets of Lumière-sur-Vallée in a hand-built GT beneath a permanent HDR sky.</p>
+        <div class="menu-actions">
+          <button id="start-btn" class="btn-primary" aria-label="Start"><span>Start</span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 12h12m-5-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <button id="menu-map-btn" class="menu-ghost"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M15 4 9 6 3 4v16l6-2 6 2 6-2V2l-6 2Zm-6 0 6 2v14l-6-2V4Z" fill="currentColor"/></svg>Explore the map</button>
+        </div>
+        <div class="menu-quick">
+          <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive</span>
+          <span><kbd>Space</kbd> Handbrake</span>
+          <span><kbd>E</kbd> Enter event</span>
+          <span><kbd>M</kbd> Map</span>
+        </div>
+      </main>
+      <footer class="menu-footer">
+        <div class="menu-stats">
+          <div class="mstat"><b>06</b><span>Racing Events</span></div>
+          <div class="mstat"><b>12.6<small>km</small></b><span>Open Roads</span></div>
+          <div class="mstat"><b>700<small>m</small></b><span>Alpine Backdrop</span></div>
+        </div>
+        <div class="menu-foot-right">
+          <div class="menu-credit"><b>Drive. Drift. Discover.</b><span>Vallée de Lumière · Provence, France</span></div>
+          <div class="hdr-meter"><i></i><i></i><i></i><i></i><i></i><i></i><span>HDR 10-BIT</span></div>
+        </div>
+      </footer>
+    </div>
+
+    <!-- ======================= MAP OVERLAY ======================= -->
+    <div id="map-overlay" class="overlay hidden">
+      <div class="map-shell">
+        <header class="map-head">
+          <div class="map-title">
+            <div class="eyebrow"><span class="tricolor"></span> CARTOGRAPHIE · VALLÉE DE LUMIÈRE</div>
+            <h2>Event Map</h2>
+          </div>
+          <div class="map-head-right">
+            <span class="map-hint">Click an event pin or card</span>
+            <button id="map-close" class="icon-btn" aria-label="Close map">✕</button>
+          </div>
+        </header>
+        <div class="map-grid">
+          <aside class="event-list" id="event-list"></aside>
+          <div class="map-canvas-wrap">
+            <canvas id="map-canvas"></canvas>
+            <div class="map-legend">
+              <span><i class="lg-dot" style="background:#ffd24a"></i>Circuit</span>
+              <span><i class="lg-dot" style="background:#ff8b4a"></i>Sprint</span>
+              <span><i class="lg-dot" style="background:#d7a4ff"></i>Hillclimb</span>
+              <span><i class="lg-dot" style="background:#ff6ba8"></i>Drift</span>
+              <span><i class="lg-dot" style="background:#4ad9ff"></i>Speed</span>
+            </div>
+            <div class="map-compass"><span>N</span><i></i></div>
+            <div class="map-scale"><i></i><span>500 m</span></div>
+          </div>
+          <aside class="event-detail" id="event-detail"></aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= PAUSE OVERLAY ======================= -->
+    <div id="pause-overlay" class="overlay hidden">
+      <div class="modal-card pause-card">
+        <div class="eyebrow"><span class="tricolor"></span> PAUSED · VALLÉE DE LUMIÈRE</div>
+        <h2>Take in the view.</h2>
+        <p class="modal-sub">The golden hour isn't going anywhere.</p>
+        <div class="pause-actions">
+          <button id="resume-btn" class="btn-primary">Resume</button>
+          <button id="restart-btn" class="btn-ghost">Restart Event</button>
+          <button id="pause-map-btn" class="btn-ghost">Open Map</button>
+          <button id="quit-event-btn" class="btn-ghost">Exit to Festival</button>
+        </div>
+        <div class="controls-grid">
+          <div><kbd>W</kbd><kbd>↑</kbd><span>Throttle</span></div>
+          <div><kbd>S</kbd><kbd>↓</kbd><span>Brake / Reverse</span></div>
+          <div><kbd>A</kbd><kbd>D</kbd><span>Steer</span></div>
+          <div><kbd>Space</kbd><span>Handbrake · Drift</span></div>
+          <div><kbd>R</kbd><span>Reset to road</span></div>
+          <div><kbd>C</kbd><span>Camera</span></div>
+          <div><kbd>M</kbd><span>Event map</span></div>
+          <div><kbd>V</kbd><span>Mute audio</span></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= RESULTS OVERLAY ======================= -->
+    <div id="results-overlay" class="overlay hidden">
+      <div class="modal-card results-card">
+        <div class="results-head">
+          <div>
+            <div class="eyebrow" id="results-kicker"><span class="tricolor"></span> EVENT COMPLETE</div>
+            <h2 id="results-title">Lavender Circuit</h2>
+          </div>
+          <div class="medal" id="results-medal"><span class="medal-ring"></span><b>1</b><small>PLACE</small></div>
+        </div>
+        <div class="results-headline" id="results-headline">Victory in the lavender.</div>
+        <div class="result-stats" id="result-stats"></div>
+        <div class="result-reward" id="result-reward">+ 3,500 CR</div>
+        <div class="result-actions">
+          <button id="result-continue" class="btn-primary">Continue Driving</button>
+          <button id="result-retry" class="btn-ghost">Retry Event</button>
+          <button id="result-map" class="btn-ghost">Event Map</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= TOUCH ======================= -->
+    <div id="touch-controls">
+      <div class="touch-steer">
+        <button id="touch-left" class="touch-btn" aria-label="Steer left"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button id="touch-right" class="touch-btn" aria-label="Steer right"><svg viewBox="0 0 24 24" width="30" height="30"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+      <div class="touch-pedals">
+        <button id="touch-handbrake" class="touch-btn touch-small" aria-label="Handbrake">DRIFT</button>
+        <button id="touch-brake" class="touch-btn touch-brake" aria-label="Brake">BRAKE</button>
+        <button id="touch-throttle" class="touch-btn touch-throttle" aria-label="Throttle">GO</button>
+      </div>
+    </div>
+
+    <!-- ======================= LOADER ======================= -->
+    <div id="loader">
+      <div class="loader-inner">
+        <div class="loader-chev">»</div>
+        <div class="loader-brand">DRIVING HORIZONS <em>FRANCE</em></div>
+        <div class="loader-bar"><i></i></div>
+        <div class="loader-text">Préparation de la vallée de lumière…</div>
+      </div>
+    </div>
+    <div id="fatal" class="hidden"></div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

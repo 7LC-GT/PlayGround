@@ -1,0 +1,572 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { WORLD, ROADS, FIELDS, EVENTS, REGION_NAMES } from './config.js';
+import { terrainHeight, terrainNormal, naturalHeight, surfaceAt, fieldLocal, patchAt } from './terrain.js';
+import * as TX from './textures.js';
+import { clamp, lerp, smoothstep, fbm, mulberry32, valueNoise } from './utils.js';
+import { buildMountains } from './mountains.js';
+import { buildLandmarks } from './landmarks.js';
+import { buildScatter } from './scatter.js';
+
+const SKY_VERT = /* glsl */`
+varying vec3 vDir;
+void main() {
+  vDir = normalize(position);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const SKY_FRAG = /* glsl */`
+precision highp float;
+uniform vec3 sunDir;
+uniform vec3 sunColor;
+uniform vec3 zenith;
+uniform vec3 horizon;
+uniform vec3 groundCol;
+uniform float cloudShift;
+varying vec3 vDir;
+
+float hash(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p); vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = hash(i), b = hash(i + vec2(1.0, 0.0));
+  float c = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm(vec2 p) {
+  float s = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++) {
+    s += a * noise(p);
+    p = p * 2.03 + vec2(17.1, 9.2);
+    a *= 0.5;
+  }
+  return s;
+}
+
+void main() {
+  vec3 dir = normalize(vDir);
+  float h = dir.y;
+  float sd = max(dot(dir, normalize(sunDir)), 0.0);
+
+  // Deep azure zenith melting into a peach-gold horizon
+  float hz = smoothstep(-0.02, 0.72, h);
+  vec3 col = mix(horizon, zenith, pow(hz, 0.58));
+  col = mix(col, vec3(0.40, 0.48, 0.72), exp(-pow(abs(h - 0.20) * 4.6, 2.0)) * 0.42);
+  // Warm scattering around the sun and along the horizon
+  float warm = exp(-max(h, 0.0) * 7.5);
+  col = mix(col, vec3(1.20, 0.56, 0.27), warm * (0.34 + 0.46 * pow(sd, 2.0)));
+  col += vec3(1.0, 0.42, 0.16) * pow(sd, 5.0) * 0.55;
+  col += vec3(1.0, 0.64, 0.32) * pow(sd, 38.0) * 0.9;
+  col += vec3(1.0, 0.82, 0.58) * pow(sd, 420.0) * 4.0;
+
+  // High clouds — backlit, glowing gold near the sun
+  if (h > 0.005) {
+    vec2 cuv = dir.xz / (h + 0.14);
+    vec2 wind = vec2(cloudShift, cloudShift * 0.35);
+    float n1 = fbm(cuv * 1.25 + wind + vec2(1.7, 0.3));
+    float n2 = fbm(cuv * 3.4 + wind * 1.8 + vec2(8.2, 2.6));
+    float density = n1 * 0.68 + n2 * 0.32;
+    float cloud = smoothstep(0.50, 0.78, density);
+    // wispy streaks higher up
+    float streak = smoothstep(0.56, 0.8, fbm(vec2(cuv.x * 0.7 + wind.x, cuv.y * 2.6 + 4.0)));
+    cloud = max(cloud, streak * 0.5 * smoothstep(0.6, 0.25, abs(h - 0.32)));
+    vec3 cloudDark = vec3(0.46, 0.46, 0.62);
+    vec3 cloudLit = vec3(1.34, 0.94, 0.70);
+    vec3 ccol = mix(cloudDark, cloudLit, 0.35 + 0.65 * pow(sd, 2.2) + 0.35 * (density - 0.5));
+    ccol += vec3(1.2, 0.58, 0.28) * pow(sd, 7.0) * 1.4;
+    float fade = smoothstep(0.015, 0.17, h);
+    col = mix(col, ccol, cloud * fade * 0.86);
+  }
+
+  // HDR sun disc
+  float disc = smoothstep(0.99962, 0.99988, dot(dir, normalize(sunDir)));
+  col += sunColor * disc;
+
+  // Below horizon haze
+  if (h < 0.0) {
+    col = mix(horizon * 0.72, groundCol, smoothstep(0.0, -0.12, h));
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function makeSkyMaterial(uniforms) {
+  return new THREE.ShaderMaterial({
+    uniforms, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+    side: THREE.BackSide, depthWrite: false, fog: false,
+  });
+}
+
+export class World {
+  constructor(scene, renderer) {
+    this.scene = scene;
+    this.renderer = renderer;
+    this.animated = [];
+    this.colliders = [];
+    this.routes = {};
+    this.sampleGrid = new Map();
+    this.sunDir = new THREE.Vector3(-0.84, 0.205, 0.31).normalize();
+    this.rng = mulberry32(20260714);
+    this.textures = this.makeTextures();
+    this.materials = this.makeMaterials();
+
+    this.buildSkyAndLights();
+    this.buildTerrain();
+    this.buildRoads();
+    this.buildFields();
+    this.buildLake();
+    buildMountains(this);
+    buildLandmarks(this);
+    buildScatter(this);
+    this.buildEnvironment();
+  }
+
+  makeTextures() {
+    const t = {};
+    t.asphalt = TX.makeAsphaltTexture();
+    t.gravel = TX.makeGravelTexture();
+    t.terrain = TX.makeTerrainDetail();
+    t.terrain.repeat.set(96, 96);
+    t.lavender = TX.makeLavenderTexture();
+    t.vineyard = TX.makeVineyardTexture();
+    t.sunflower = TX.makeSunflowerTexture();
+    t.flare = TX.makeFlareTexture();
+    t.smoke = TX.makeSmokeTexture();
+    t.cloud = TX.makeCloudTexture();
+    return t;
+  }
+
+  makeMaterials() {
+    const std = (opts) => new THREE.MeshStandardMaterial(opts);
+    const phys = (opts) => new THREE.MeshPhysicalMaterial(opts);
+    const M = {};
+    M.asphalt = std({ map: this.textures.asphalt, roughness: 0.82, metalness: 0.02, envMapIntensity: 0.55 });
+    M.gravel = std({ map: this.textures.gravel, roughness: 0.95, metalness: 0.0, envMapIntensity: 0.35 });
+    M.shoulder = std({ color: 0x8f7d61, roughness: 1.0, metalness: 0.0 });
+    M.terrain = std({ map: this.textures.terrain, vertexColors: true, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.45 });
+    M.lavender = std({ map: this.textures.lavender, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.25 });
+    M.vineyard = std({ map: this.textures.vineyard, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.25 });
+    M.sunflower = std({ map: this.textures.sunflower, roughness: 0.95, metalness: 0.0, envMapIntensity: 0.25 });
+
+    // Architecture palette
+    M.wallCream = std({ color: 0xf0e2c4, roughness: 0.92 });
+    M.wallOchre = std({ color: 0xe6c187, roughness: 0.92 });
+    M.wallRose = std({ color: 0xe9c3ac, roughness: 0.92 });
+    M.wallWhite = std({ color: 0xf3ead9, roughness: 0.9 });
+    M.wallBeige = std({ color: 0xdec9a4, roughness: 0.92 });
+    M.chateauStone = std({ color: 0xeee2c8, roughness: 0.82, envMapIntensity: 0.5 });
+    M.stone = std({ color: 0xb4a58c, roughness: 0.95 });
+    M.stoneDark = std({ color: 0x81756a, roughness: 0.95 });
+    M.roofTerracotta = std({ color: 0xc2633d, roughness: 0.82, envMapIntensity: 0.35 });
+    M.roofTerracottaDark = std({ color: 0xa64f30, roughness: 0.85 });
+    M.roofSlate = std({ color: 0x42536b, roughness: 0.62, metalness: 0.12, envMapIntensity: 0.8 });
+    M.roofSlateDark = std({ color: 0x2f3c52, roughness: 0.6, metalness: 0.15, envMapIntensity: 0.8 });
+    M.trim = std({ color: 0xf6efdf, roughness: 0.8 });
+    M.wood = std({ color: 0x5c3c26, roughness: 0.85 });
+    M.woodDark = std({ color: 0x3b2a1d, roughness: 0.85 });
+    M.doorGreen = std({ color: 0x33584a, roughness: 0.75 });
+    M.doorRed = std({ color: 0x7a2f2a, roughness: 0.75 });
+    M.shutterBlue = std({ color: 0x3f6fa0, roughness: 0.8 });
+    M.shutterSage = std({ color: 0x76917c, roughness: 0.82 });
+    M.shutterRed = std({ color: 0x9c4a3d, roughness: 0.82 });
+    M.shutterLav = std({ color: 0x7d6aa3, roughness: 0.82 });
+    M.iron = std({ color: 0x20242b, roughness: 0.42, metalness: 0.8, envMapIntensity: 1.0 });
+    M.gold = std({ color: 0xe2b04a, roughness: 0.25, metalness: 0.95, envMapIntensity: 1.4 });
+    M.glass = std({ color: 0x16222f, roughness: 0.12, metalness: 0.55, envMapIntensity: 1.3 });
+    M.glassLit = std({ color: 0x4b3118, emissive: 0xffb45a, emissiveIntensity: 2.8, roughness: 0.3 });
+    M.lampGlow = std({ color: 0xffe0a0, emissive: 0xffc46a, emissiveIntensity: 5.0, roughness: 0.4 });
+    M.hedge = std({ color: 0x2f4a2a, roughness: 1.0 });
+    M.hedgeLight = std({ color: 0x48663a, roughness: 1.0 });
+    M.whiteFabric = std({ color: 0xf5f0e4, roughness: 0.8 });
+    M.fabricBlue = std({ color: 0x1f4fd8, roughness: 0.75 });
+    M.fabricRed = std({ color: 0xe23c3c, roughness: 0.75 });
+    M.fabricYellow = std({ color: 0xffcf3f, roughness: 0.7 });
+    M.fabricNavy = std({ color: 0x101a33, roughness: 0.8 });
+    M.water = phys({
+      color: 0x1a5670, roughness: 0.06, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.06,
+      transparent: true, opacity: 0.9, envMapIntensity: 1.5, side: THREE.DoubleSide,
+    });
+    M.water.normalMap = this.makeWaterNormal();
+    M.water.normalScale.set(0.35, 0.35);
+    M.water.normalMap.repeat.set(9, 9);
+    M.soil = std({ color: 0x6d5a41, roughness: 1.0 });
+    M.flowerPurple = std({ color: 0x7a55c8, roughness: 0.9, emissive: 0x3a1c70, emissiveIntensity: 0.25 });
+    M.flowerPink = std({ color: 0xe0709b, roughness: 0.9 });
+    M.slateBlue = std({ color: 0x556b88, roughness: 0.7 });
+    return M;
+  }
+
+  makeWaterNormal() {
+    return TX.makeCanvasTexture(256, 256, (ctx, w, h) => {
+      const rng = mulberry32(77);
+      ctx.fillStyle = '#8080ff'; ctx.fillRect(0, 0, w, h);
+      for (let i = 0; i < 900; i++) {
+        const x = rng() * w, y = rng() * h, r = 4 + rng() * 16;
+        const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, 0, x, y, r);
+        g.addColorStop(0, 'rgba(210,210,255,0.35)'); g.addColorStop(1, 'rgba(128,128,255,0)');
+        ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+      }
+    }, { repeat: true, srgb: false });
+  }
+
+  buildSkyAndLights() {
+    const uniforms = {
+      sunDir: { value: this.sunDir.clone() },
+      sunColor: { value: new THREE.Color(38.0, 26.0, 13.0) },
+      zenith: { value: new THREE.Color(0.025, 0.105, 0.36) },
+      horizon: { value: new THREE.Color(1.12, 0.58, 0.31) },
+      groundCol: { value: new THREE.Color(0.20, 0.16, 0.13) },
+      cloudShift: { value: 0 },
+    };
+    this.skyUniforms = uniforms;
+    this.skyMat = makeSkyMaterial(uniforms);
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(4200, 40, 24), this.skyMat);
+    this.skyMesh.frustumCulled = false;
+    this.skyMesh.renderOrder = -10;
+    this.scene.add(this.skyMesh);
+
+    this.scene.fog = new THREE.FogExp2(0xc79b7d, 0.00046);
+
+    const hemi = new THREE.HemisphereLight(0x9fc4ff, 0x6e563b, 0.9);
+    this.scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight(0xffd0a0, 3.7);
+    sun.castShadow = true;
+    const isSoftware = /SwiftShader|llvmpipe|Software/i.test(this.renderer.getContext().getParameter(this.renderer.getContext().RENDERER) || '');
+    this.isSoftware = isSoftware;
+    sun.shadow.mapSize.set(isSoftware ? 1024 : 2048, isSoftware ? 1024 : 2048);
+    sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
+    sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
+    sun.shadow.camera.near = 20; sun.shadow.camera.far = 520;
+    sun.shadow.bias = -0.00035;
+    sun.shadow.normalBias = 0.035;
+    this.scene.add(sun); this.scene.add(sun.target);
+    this.sun = sun;
+
+    // Cool fill from the opposite side so shadowed paint still reads
+    const rim = new THREE.DirectionalLight(0x7fa6ff, 0.55);
+    rim.position.set(120, 80, -160);
+    this.scene.add(rim);
+
+    // Soft sun flare billboard
+    const flareMat = new THREE.SpriteMaterial({
+      map: this.textures.flare, color: new THREE.Color(2.0, 1.3, 0.7), transparent: true,
+      blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true, opacity: 0.9, fog: false,
+    });
+    this.flare = new THREE.Sprite(flareMat);
+    this.flare.scale.set(420, 420, 1);
+    this.scene.add(this.flare);
+  }
+
+  buildEnvironment() {
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    const envMat = makeSkyMaterial({
+      sunDir: { value: this.sunDir.clone() },
+      sunColor: { value: new THREE.Color(60, 42, 22) },
+      zenith: { value: this.skyUniforms.zenith.value.clone() },
+      horizon: { value: this.skyUniforms.horizon.value.clone() },
+      groundCol: { value: new THREE.Color(0.10, 0.09, 0.07) },
+      cloudShift: { value: 0.0 },
+    });
+    const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20), envMat);
+    envScene.add(envSky);
+    const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 24), new THREE.MeshBasicMaterial({ color: 0x4c4032 }));
+    ground.rotation.x = -Math.PI / 2; ground.position.y = -4;
+    envScene.add(ground);
+    const envRT = pmrem.fromScene(envScene, 0.02, 0.1, 500);
+    this.scene.environment = envRT.texture;
+    this.scene.environmentIntensity = 0.75;
+    pmrem.dispose();
+    envMat.dispose();
+  }
+
+  buildTerrain() {
+    const size = WORLD.size;
+    const seg = this.isSoftware ? 180 : 240;
+    const geo = new THREE.PlaneGeometry(size, size, seg, seg);
+    geo.rotateX(-Math.PI / 2);
+    const pos = geo.attributes.position;
+    const colors = new Float32Array(pos.count * 3);
+    const c = new THREE.Color();
+    const grassA = new THREE.Color(0x6f7e3d);
+    const grassB = new THREE.Color(0x8b954b);
+    const grassC = new THREE.Color(0xa59b54);
+    const grassD = new THREE.Color(0x5b713d);
+    const dry = new THREE.Color(0xb9a05f);
+    const rockA = new THREE.Color(0x8c806e);
+    const rockB = new THREE.Color(0x9a9184);
+    const sand = new THREE.Color(0xd0bc8d);
+    const soil = new THREE.Color(0x66543f);
+    const tmp = new THREE.Color();
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), z = pos.getZ(i);
+      const h = terrainHeight(x, z);
+      pos.setY(i, h);
+      const n1 = fbm(x * 0.011 + 4, z * 0.011 + 9, 3);
+      const n2 = fbm(x * 0.0038 + 1, z * 0.0038 + 2, 3);
+      const n3 = valueNoise(x * 0.06, z * 0.06);
+      c.copy(grassA).lerp(grassB, smoothstep(0.3, 0.7, n1)).lerp(grassD, smoothstep(0.35, 0.75, n2) * 0.55);
+      if (n2 > 0.58) c.lerp(dry, smoothstep(0.58, 0.78, n2) * 0.55);
+      // patchwork fields
+      const patch = patchAt(x, z);
+      if (patch) {
+        tmp.set(patch.color);
+        c.lerp(tmp, 0.82 + (n3 - 0.5) * 0.14);
+      }
+      // crop fields: bare soil beneath the crop planes
+      for (const f of FIELDS) {
+        const { u, v } = fieldLocal(f, x, z);
+        if (Math.abs(u) < f.w / 2 + 3 && Math.abs(v) < f.d / 2 + 3) {
+          c.copy(soil).lerp(grassA, 0.18);
+          break;
+        }
+      }
+      // lake shore
+      const ld = Math.hypot(x - WORLD.lake.x, z - WORLD.lake.z);
+      if (ld < WORLD.lake.radius + 16) c.lerp(sand, (1 - smoothstep(WORLD.lake.radius - 6, WORLD.lake.radius + 16, ld)) * 0.9);
+      // altitude rock / alpine meadow
+      c.lerp(tmp.set(0x8a8a5a), smoothstep(38, 62, h) * 0.55);
+      c.lerp(rockA, smoothstep(62, 88, h) * 0.7);
+      c.lerp(rockB, smoothstep(88, 120, h) * 0.65);
+      // subtle large-scale luminance variation
+      const shade = 0.92 + (fbm(x * 0.017 + 20, z * 0.017 + 5, 2) - 0.5) * 0.28;
+      colors[i * 3] = c.r * shade * 1.16;
+      colors[i * 3 + 1] = c.g * shade * 1.16;
+      colors[i * 3 + 2] = c.b * shade * 1.16;
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.computeVertexNormals();
+    const mesh = new THREE.Mesh(geo, this.materials.terrain);
+    mesh.receiveShadow = true;
+    mesh.matrixAutoUpdate = false;
+    this.terrain = mesh;
+    this.scene.add(mesh);
+  }
+
+  buildRoads() {
+    for (const def of ROADS) this.createRoute(def);
+  }
+
+  createRoute(def) {
+    const ctrl = def.points.map(([x, z]) => new THREE.Vector3(x, 0, z));
+    const curve = new THREE.CatmullRomCurve3(ctrl, def.closed, 'centripetal', 0.5);
+    const L = curve.getLength();
+    const segCount = Math.round(L / 3.5);
+    const raw = curve.getSpacedPoints(segCount);
+    if (def.closed) raw.pop();
+    const xs = [], zs = [], ys = [], cums = [];
+    let cum = 0;
+    for (let i = 0; i < raw.length; i++) {
+      const p = raw[i];
+      if (i > 0) cum += Math.hypot(p.x - raw[i - 1].x, p.z - raw[i - 1].z);
+      xs.push(p.x); zs.push(p.z); ys.push(terrainHeight(p.x, p.z)); cums.push(cum);
+    }
+    let totalLen = cum;
+    if (def.closed) totalLen += Math.hypot(raw[0].x - raw[raw.length - 1].x, raw[0].z - raw[raw.length - 1].z);
+    else { // getSpacedPoints includes final point for open curves; segCount spacing gives segCount+1 points
+    }
+    const n = xs.length;
+    const tx = new Float32Array(n), tz = new Float32Array(n);
+    const lx = new Float32Array(n), lz = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const i0 = def.closed ? (i - 1 + n) % n : Math.max(0, i - 1);
+      const i1 = def.closed ? (i + 1) % n : Math.min(n - 1, i + 1);
+      let dx = xs[i1] - xs[i0], dz = zs[i1] - zs[i0];
+      const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l;
+      tx[i] = dx; tz[i] = dz;
+      // left vector for forward (dx,dz) is (dz, -dx)
+      lx[i] = dz; lz[i] = -dx;
+    }
+    const route = {
+      id: def.id, name: def.name, closed: def.closed, width: def.width, surface: def.surface,
+      points: raw.map((p, i) => ({ x: xs[i], z: zs[i], y: ys[i] })), count: n, length: totalLen,
+      cum: cums, tx, tz, lx, lz, step: totalLen / n, curve,
+    };
+    this.routes[def.id] = route;
+
+    // Spatial hash
+    const cell = 24;
+    for (let i = 0; i < n; i++) {
+      const key = `${Math.floor(xs[i] / cell)},${Math.floor(zs[i] / cell)}`;
+      let arr = this.sampleGrid.get(key);
+      if (!arr) { arr = []; this.sampleGrid.set(key, arr); }
+      arr.push(def.id, i);
+    }
+
+    // Shoulder ribbon + road ribbon
+    const halfW = def.width / 2;
+    const makeRibbon = (half, yOff, mat, uvScale) => {
+      const count = def.closed ? n + 1 : n;
+      const positions = new Float32Array(count * 2 * 3);
+      const uvs = new Float32Array(count * 2 * 2);
+      const indices = [];
+      for (let k = 0; k < count; k++) {
+        const i = k % n;
+        const x = xs[i], z = zs[i];
+        const y = ys[i] + yOff + (k === n && def.closed ? (terrainHeight(x, z) - ys[i]) : 0);
+        const Lx = lx[i], Lz = lz[i];
+        positions[k * 6 + 0] = x + Lx * half; positions[k * 6 + 1] = y; positions[k * 6 + 2] = z + Lz * half;
+        positions[k * 6 + 3] = x - Lx * half; positions[k * 6 + 4] = y; positions[k * 6 + 5] = z - Lz * half;
+        const v = (cums[i] + (k === n && def.closed ? totalLen - cums[i] : 0)) / uvScale;
+        uvs[k * 4 + 0] = 0; uvs[k * 4 + 1] = v;
+        uvs[k * 4 + 2] = 1; uvs[k * 4 + 3] = v;
+        if (k < count - 1) {
+          const a = k * 2, b = k * 2 + 1, c2 = (k + 1) * 2, d = (k + 1) * 2 + 1;
+          indices.push(a, b, c2, b, d, c2);
+        }
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      g.setIndex(indices);
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.receiveShadow = true;
+      mesh.renderOrder = 1;
+      return mesh;
+    };
+    const shoulder = makeRibbon(halfW + 1.4, 0.055, this.materials.shoulder, 10);
+    const road = makeRibbon(halfW, 0.115, def.surface === 'gravel' ? this.materials.gravel : this.materials.asphalt, 9);
+    this.scene.add(shoulder, road);
+    route.roadMesh = road;
+
+    // Store height at samples
+    for (let i = 0; i < n; i++) ys[i] += 0.115;
+    return route;
+  }
+
+  buildFields() {
+    for (const f of FIELDS) {
+      const isVine = f.type === 'vineyard';
+      const mat = f.type === 'lavender' ? this.materials.lavender : isVine ? this.materials.vineyard : this.materials.sunflower;
+      const geo = new THREE.PlaneGeometry(f.w - 2, f.d - 2, 26, 16);
+      geo.rotateX(-Math.PI / 2);
+      const pos = geo.attributes.position, uv = geo.attributes.uv;
+      const cosR = Math.cos(f.rot), sinR = Math.sin(f.rot);
+      for (let i = 0; i < pos.count; i++) {
+        const pxL = pos.getX(i), pzL = pos.getZ(i);
+        const wx = f.x + pxL * cosR + pzL * sinR;
+        const wz = f.z - pxL * sinR + pzL * cosR;
+        pos.setY(i, terrainHeight(wx, wz) + 0.055);
+        if (isVine) uv.setXY(i, pzL / 12, pxL / 12);
+        else uv.setXY(i, pxL / 12, pzL / 12);
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(f.x, 0, f.z);
+      mesh.rotation.y = f.rot;
+      mesh.receiveShadow = true;
+      this.scene.add(mesh);
+      f.mesh = mesh;
+    }
+  }
+
+  buildLake() {
+    const L = WORLD.lake;
+    const water = new THREE.Mesh(new THREE.CircleGeometry(L.radius + 6, 72), this.materials.water);
+    water.rotation.x = -Math.PI / 2;
+    water.position.set(L.x, -1.35, L.z);
+    water.receiveShadow = true;
+    this.scene.add(water);
+    this.lake = water;
+    this.depth = 0;
+  }
+
+  // ---------- Queries ----------
+  roadInfo(x, z) {
+    const cell = 24;
+    const cx = Math.floor(x / cell), cz = Math.floor(z / cell);
+    let best = null, bestD2 = 1e12;
+    for (let ix = -2; ix <= 2; ix++) {
+      for (let iz = -2; iz <= 2; iz++) {
+        const arr = this.sampleGrid.get(`${cx + ix},${cz + iz}`);
+        if (!arr) continue;
+        for (let k = 0; k < arr.length; k += 2) {
+          const r = this.routes[arr[k]];
+          const i = arr[k + 1];
+          const p = r.points[i];
+          const dx = x - p.x, dz = z - p.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < bestD2) { bestD2 = d2; best = { r, i }; }
+        }
+      }
+    }
+    if (!best) {
+      return { onRoad: false, dist: 999, route: null, idx: 0, lateral: 0, type: null };
+    }
+    const { r, i } = best;
+    const p = r.points[i];
+    const dist = Math.sqrt(bestD2);
+    const dx = x - p.x, dz = z - p.z;
+    const lateral = dx * r.lx[i] + dz * r.lz[i];
+    const along = dx * r.tx[i] + dz * r.tz[i];
+    const halfW = r.width / 2;
+    const onRoad = dist <= halfW + 0.9;
+    let t = (r.cum[i] + along) / r.length;
+    if (r.closed) t = ((t % 1) + 1) % 1;
+    return {
+      onRoad, dist, route: r, idx: i, lateral, along, t,
+      rawDist: dist, heading: Math.atan2(r.tx[i], r.tz[i]),
+    };
+  }
+
+  nearestOnRoute(routeId, x, z, hintIdx = null, window = null) {
+    const r = this.routes[routeId];
+    const n = r.count;
+    let i0 = 0, i1 = n - 1;
+    if (hintIdx != null) {
+      i0 = hintIdx - window; i1 = hintIdx + window;
+    } else {
+      // coarse scan then fine scan for speed
+      let best = 0, bd = 1e12;
+      for (let i = 0; i < n; i += 6) {
+        const p = r.points[i]; const dx = x - p.x, dz = z - p.z; const d = dx * dx + dz * dz;
+        if (d < bd) { bd = d; best = i; }
+      }
+      i0 = best - 8; i1 = best + 8;
+    }
+    let bi = 0, bd = 1e12;
+    for (let k = i0; k <= i1; k++) {
+      let i = k;
+      if (r.closed) i = ((i % n) + n) % n;
+      else i = Math.max(0, Math.min(n - 1, i));
+      const p = r.points[i]; const dx = x - p.x, dz = z - p.z; const d = dx * dx + dz * dz;
+      if (d < bd) { bd = d; bi = i; }
+    }
+    const p = r.points[bi]; const dx = x - p.x, dz = z - p.z;
+    const lateral = dx * r.lx[bi] + dz * r.lz[bi];
+    const along = dx * r.tx[bi] + dz * r.tz[bi];
+    let cum = r.cum[bi] + along;
+    if (r.closed) cum = ((cum % r.length) + r.length) % r.length;
+    else cum = clamp(cum, 0, r.length);
+    return { idx: bi, dist: Math.sqrt(bd), lateral, cum, heading: Math.atan2(r.tx[bi], r.tz[bi]), route: r };
+  }
+
+  surfaceAtCar(x, z) {
+    const info = this.roadInfo(x, z);
+    if (info.onRoad) {
+      if (info.route.surface === 'gravel') return { type: 'gravel', grip: 0.9, drag: 0.35, rough: 0.85, onRoad: true, route: info.route };
+      return { type: 'asphalt', grip: 1.0, drag: 0.0, rough: 0.12, onRoad: true, route: info.route };
+    }
+    return { ...surfaceAt(x, z), onRoad: false };
+  }
+
+  // ---------- Update ----------
+  update(dt, time, camera, focus) {
+    this.skyMesh.position.copy(camera.position);
+    this.skyUniforms.cloudShift.value = time * 0.006;
+    if (this.lake) {
+      this.materials.water.normalMap.offset.set(time * 0.012, time * 0.007);
+    }
+    for (const a of this.animated) a(dt, time, camera);
+    if (focus) {
+      this.sun.position.copy(focus).addScaledVector(this.sunDir, 260);
+      this.sun.target.position.copy(focus);
+      this.sun.target.updateMatrixWorld();
+    }
+  }
+}
