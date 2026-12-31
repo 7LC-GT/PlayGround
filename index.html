@@ -201,6 +201,11 @@ body.prestart #hud{opacity:0;visibility:hidden;pointer-events:none}
 .seg button:hover{color:#fff}
 .seg button.active{background:rgba(255,255,255,.94);color:#11161a}
 .graphics-summary{font-size:8.5px;letter-spacing:.04em;color:rgba(232,239,242,.46);padding-top:7px;border-top:1px solid rgba(255,255,255,.055);line-height:1.5}
+.menu-link,.menu-tag{flex:0 0 auto;border:1px solid rgba(255,255,255,.1);border-radius:7px;padding:5px 8px;font:700 8px "Inter","Helvetica Neue",Arial,sans-serif;letter-spacing:.08em;color:#f2f5f6;text-decoration:none;white-space:nowrap}
+.menu-link{background:rgba(231,179,74,.16);border-color:rgba(231,179,74,.55);color:#f3cf84}
+.menu-link:hover{background:rgba(231,179,74,.28)}
+.menu-tag{color:rgba(232,239,242,.5);background:rgba(255,255,255,.04)}
+.menu-credit-note{font-size:9.5px;line-height:1.65;color:rgba(232,239,242,.58)}
 .menu-row .weather-btns{flex:0 1 auto;min-width:0}
 .menu-row .weather-btn{padding:5px 9px;font-size:8.5px}
 body.hdr-on .menu-chip#hdrToggle{background:rgba(231,179,74,.92);border-color:transparent;color:#11161a}
@@ -238,6 +243,7 @@ body.hdr-on .menu-chip#hdrToggle{background:rgba(231,179,74,.92);border-color:tr
     <button id="startDriveBtn" class="menu-primary"><span class="menu-num">01</span><span class="menu-label">START DRIVING<small id="startDriveSub">Enter the festival</small></span><span class="menu-arrow">→</span></button>
     <button id="openGarageBtn" class="menu-btn"><span class="menu-num">02</span><span class="menu-label">GARAGE<small id="menuGarageSub">R8 V10 · COBALT</small></span><span class="menu-arrow">→</span></button>
     <button id="openSettingsBtn" class="menu-btn"><span class="menu-num">03</span><span class="menu-label">SETTINGS<small id="menuSettingsSub">Graphics · HDR · Controls</small></span><span class="menu-arrow">→</span></button>
+    <button id="openCreditsBtn" class="menu-btn"><span class="menu-num">04</span><span class="menu-label">CREDITS<small id="menuCreditsSub">Models · libraries · attribution</small></span><span class="menu-arrow">→</span></button>
    </div>
    <div class="menu-foot">WASD drive · Space brake · Drag look · C camera · R reset</div>
   </div>
@@ -278,6 +284,34 @@ body.hdr-on .menu-chip#hdrToggle{background:rgba(231,179,74,.92);border-color:tr
     <div class="menu-row"><span>Crash obstacles</span><button id="startBlocksBtn" class="menu-chip">ON</button></div>
     <div class="menu-row"><span>Traction control</span><button id="startTractionBtn" class="menu-chip">ON</button></div>
     <div class="menu-row"><span>Engine audio</span><button id="startAudioBtn" class="menu-chip">ON</button></div>
+   </div>
+  </div>
+  <div class="menu-view" data-menu-view="credits">
+   <div class="menu-view-head"><button class="menu-back" data-menu-back>← BACK</button><div class="menu-eyebrow">CREDITS</div></div>
+   <div class="menu-title-row"><h2>Credits &amp; attribution</h2><span id="creditsMeta">6 vehicles · 1 circuit</span></div>
+   <div class="menu-panel">
+    <div class="menu-section-title">VEHICLES</div>
+    <div class="menu-row"><span>Solaris Amberline 5<small>MMC Generic Small SUV Car · MMC Works · CC-BY-4.0</small></span><a class="menu-link" href="https://sketchfab.com/3d-models/mmc-generic-small-suv-car-5db696c6ed5d4bdc87905c1040fa072a" target="_blank" rel="noopener">SOURCE ↗</a></div>
+    <div class="menu-row"><span>R8 V10<small>Audi R8 model · supplied for FlexDrive</small></span><span class="menu-tag">SUPPLIED</span></div>
+    <div class="menu-row"><span>GT86<small>Toyota GT86 livery model · supplied .blend conversion</small></span><span class="menu-tag">SUPPLIED</span></div>
+    <div class="menu-row"><span>SPORT Concept<small>Concept coupe model · supplied .blend conversion</small></span><span class="menu-tag">SUPPLIED</span></div>
+    <div class="menu-row"><span>Hatch Concept 2016<small>Hatchback model · supplied source conversion</small></span><span class="menu-tag">SUPPLIED</span></div>
+    <div class="menu-row"><span>CGT Sedan<small>Sport sedan model · supplied OBJ conversion</small></span><span class="menu-tag">SUPPLIED</span></div>
+   </div>
+   <div class="menu-panel">
+    <div class="menu-section-title">MAP &amp; ENVIRONMENT</div>
+    <div class="menu-row"><span>Summit Motorway · City · Crash Lab<small>FlexDrive festival district, built procedurally in Three.js</small></span><span class="menu-tag">ORIGINAL</span></div>
+    <div class="menu-row"><span>Nordschleife-inspired Ring<small>Toll plaza, circuit, paddock, forest and weather systems</small></span><span class="menu-tag">ORIGINAL</span></div>
+   </div>
+   <div class="menu-panel">
+    <div class="menu-section-title">ENGINE &amp; LIBRARIES</div>
+    <div class="menu-row"><span>three.js r160<small>MIT License · threejs.org</small></span><span class="menu-tag">MIT</span></div>
+    <div class="menu-row"><span>fflate<small>MIT License · gzip fallback for legacy browsers</small></span><span class="menu-tag">MIT</span></div>
+    <div class="menu-row"><span>Audio &amp; textures<small>Engine, rain, crash SFX synthesised in Web Audio; surface textures generated at runtime</small></span><span class="menu-tag">ORIGINAL</span></div>
+   </div>
+   <div class="menu-panel">
+    <div class="menu-section-title">LICENSE NOTES</div>
+    <div class="menu-credit-note">Solaris Amberline 5 is used under CC-BY-4.0. Modifications: re-oriented, scaled, re-centred, materials retuned, recolourable body paint, emissive lamps, soft-body deformation prep, geometry welded and unused vertex data pruned, and textures resized to 1024px WebP; vehicle assets are gzip-compressed for delivery. Full asset notes are kept in models/CREDITS.md.</div>
    </div>
   </div>
  </div>
@@ -327,7 +361,7 @@ body.hdr-on .menu-chip#hdrToggle{background:rgba(231,179,74,.92);border-color:tr
  <div id="touch"><div class="touch-cluster"><button class="touchbtn" data-key="ArrowLeft">◀</button><button class="touchbtn" data-key="ArrowRight">▶</button></div><div class="touch-cluster"><button class="touchbtn action" data-key="ArrowDown">REV</button><button class="touchbtn action" data-key="Space">BRK</button><button class="touchbtn primary" data-key="ArrowUp">▲</button></div></div>
  <div id="crashAlert">CRASH!</div><div id="wheelAlert">WHEEL DETACHED</div><div id="engineWarn" role="status"></div>
 </div>
-<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+<script type="importmap">{"imports":{"three":"./vendor/three/build/three.module.js","three/addons/":"./vendor/three/examples/jsm/"}}</script>
 <script type="module">
 import * as THREE from 'three';
 import {OBJLoader} from 'three/addons/loaders/OBJLoader.js';
@@ -1217,6 +1251,35 @@ function buildLite(src){
  liteWheels=addWheelPivots(grp,wheelMeshes);
  return grp;
 }
+// Gzip streaming helpers for the large compressed vehicle assets (models/*.obj.gz, models/*.glb.gz).
+// DecompressionStream is used natively in current browsers; older engines fall back to vendored fflate.
+async function fetchGunzipBuffer(url,onProgress){
+ const res=await fetch(url);if(!res.ok)throw new Error('Asset '+url+' failed: HTTP '+res.status);
+ const total=+(res.headers.get('content-length')||0);let loaded=0,chunks=[];
+ if(res.body&&res.body.getReader){const rd=res.body.getReader();for(;;){const {done,value}=await rd.read();if(done)break;chunks.push(value);loaded+=value.length;if(onProgress)onProgress({loaded,total:total||loaded})}}
+ let bytes;
+ if(chunks.length){bytes=new Uint8Array(loaded);let o=0;for(const c of chunks){bytes.set(c,o);o+=c.length}}
+ else bytes=new Uint8Array(await res.arrayBuffer());
+ if(typeof DecompressionStream!=='undefined'){
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  return await new Response(stream).arrayBuffer();
+ }
+ const fflate=await import('./vendor/fflate.js');
+ const out=fflate.gunzipSync(bytes);return out.buffer.slice(out.byteOffset,out.byteOffset+out.byteLength);
+}
+function fetchGunzipText(url,onProgress){return fetchGunzipBuffer(url,onProgress).then(buf=>new TextDecoder().decode(buf))}
+function loadGzObj(url,onLoad,onProgress,onError){
+ fetchGunzipText(url,onProgress).then(text=>{
+  let obj;try{obj=new OBJLoader().parse(text)}catch(e){if(onError)onError(e);return}
+  onLoad(obj);
+ }).catch(e=>{console.warn('OBJ load failed',url,e);if(onError)onError(e)});
+}
+function loadGzGltf(url,onLoad,onProgress,onError){
+ fetchGunzipBuffer(url,onProgress).then(buf=>{
+  const base=url.slice(0,url.lastIndexOf('/')+1);
+  new GLTFLoader().parse(buf,base,onLoad,err=>{console.warn('GLB parse failed',url,err);if(onError)onError(err)});
+ }).catch(e=>{console.warn('GLB load failed',url,e);if(onError)onError(e)});
+}
 new OBJLoader().load('models/r8-lite.obj',obj=>{let src=null;obj.traverse(o=>{if(o.isMesh&&!src)src=o});if(!src||heroCar)return;const lite=buildLite(src);lite.scale.setScalar(LITE_SCALE);lite.rotation.y=Math.PI;lite.position.y=1.36;carRoot.add(lite);liteCar=lite;liteTail=new THREE.Group();addTailLights(liteTail,5.29,1.06,1.34);carRoot.add(liteTail);liteDeformDefs=lite.children.filter(c=>c.isMesh).map(mesh=>({mesh,rot:-1,scale:LITE_SCALE,offset:[0,1.36,0]}));prepareGlassForVehicle('lite',lite);if(vehicleMode==='r8'&&!heroCar){setDeformTarget(liteDeformDefs);resetSoftBodyState()}updateVehicleVisibility();updateVehicleBadge()},undefined,()=>{});
 // Progressive high-detail hero model
 // Wheel centres in r8.obj units (front = +Z before the hero group is yaw-flipped)
@@ -1236,7 +1299,7 @@ function heroWheelIndex(name,cx,cy,cz){
 }
 function loadHeroCar(){
  if(heroLoading||heroCar)return;heroLoading=true;const badge=document.getElementById('modelBadge');
- new OBJLoader().load('models/r8.obj',obj=>{
+ loadGzObj('models/r8.obj.gz',obj=>{
   // Merge body triangles into one mesh per material; split each wheel into steer/spin pivots
   const buckets=[new Map(),new Map(),new Map(),new Map(),new Map()]; // [body, FL, FR, RL, RR]
   obj.traverse(o=>{
@@ -1333,7 +1396,7 @@ function ensureGT86(cb){
  if(cb)gt86Waiters.push(cb);
  if(gt86Loading)return;
  gt86Loading=true;updateVehicleBadge();
- new GLTFLoader().load('models/gt86.glb',gltf=>{
+ loadGzGltf('models/gt86.glb.gz',gltf=>{
   const ok=buildGT86(gltf.scene);
   gt86Loading=false;gt86Ready=ok;
   const waiters=gt86Waiters.splice(0);for(const fn of waiters)fn(ok);
@@ -1497,7 +1560,7 @@ function ensureSport(cb){
  if(cb)sportWaiters.push(cb);
  if(sportLoading)return;
  sportLoading=true;updateVehicleBadge();
- new GLTFLoader().load('models/sportcar.glb',gltf=>{
+ loadGzGltf('models/sportcar.glb.gz',gltf=>{
   const ok=buildSport(gltf.scene);
   sportLoading=false;sportReady=ok;
   const waiters=sportWaiters.splice(0);for(const fn of waiters)fn(ok);
@@ -1582,7 +1645,7 @@ function ensureHatch(cb){
  if(cb)hatchWaiters.push(cb);
  if(hatchLoading)return;
  hatchLoading=true;updateVehicleBadge();
- new GLTFLoader().load('models/hatch.glb',gltf=>{
+ loadGzGltf('models/hatch.glb.gz',gltf=>{
   const ok=buildHatch(gltf.scene);
   hatchLoading=false;hatchReady=ok;
   const waiters=hatchWaiters.splice(0);for(const fn of waiters)fn(ok);
@@ -1696,7 +1759,7 @@ function ensureSedan(cb){
  if(cb)sedanWaiters.push(cb);
  if(sedanLoading)return;
  sedanLoading=true;updateVehicleBadge();
- new OBJLoader().load('models/cgt_sedan_car_005.obj',obj=>{
+ loadGzObj('models/cgt_sedan_car_005.obj.gz',obj=>{
   let ok=false;try{ok=buildSedan(obj)}catch(e){console.warn('Sedan build failed',e);ok=false}
   sedanLoading=false;sedanReady=ok;
   const waiters=sedanWaiters.splice(0);for(const fn of waiters)fn(ok);
@@ -1814,7 +1877,7 @@ function ensureSuv(cb){
  if(cb)suvWaiters.push(cb);
  if(suvLoading)return;
  suvLoading=true;updateVehicleBadge();
- new GLTFLoader().load('models/solaris_amberline_5.glb',gltf=>{
+ loadGzGltf('models/solaris_amberline_5.glb.gz',gltf=>{
   let ok=false;try{ok=buildSuv(gltf.scene)}catch(e){console.warn('Solaris SUV build failed',e);ok=false}
   suvLoading=false;suvReady=ok;
   const waiters=suvWaiters.splice(0);for(const fn of waiters)fn(ok);
@@ -4612,10 +4675,11 @@ function buildMenuUI(){
  document.getElementById('startDriveBtn').onclick=()=>{unlockAudio();closeStartMenu()};
  document.getElementById('openGarageBtn').onclick=()=>showMenuView('garage');
  document.getElementById('openSettingsBtn').onclick=()=>showMenuView('settings');
+ const creditsBtn=document.getElementById('openCreditsBtn');if(creditsBtn)creditsBtn.onclick=()=>showMenuView('credits');
  const homeBtn=document.getElementById('menuHomeBtn');if(homeBtn)homeBtn.onclick=()=>openStartMenu('main');
 }
 function showMenuView(name){
- menuView=['main','garage','settings'].includes(name)?name:'main';
+ menuView=['main','garage','settings','credits'].includes(name)?name:'main';
  document.querySelectorAll('#startMenu .menu-view').forEach(v=>v.classList.toggle('active',v.dataset.menuView===menuView));
  const active=document.querySelector('#startMenu .menu-view.active');if(active)active.scrollTop=0;
  syncGarageUI();
