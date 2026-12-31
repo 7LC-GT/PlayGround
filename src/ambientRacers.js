@@ -47,7 +47,7 @@ export class AmbientRacers {
     for (const it of this.items) it.vehicle.root.visible = on;
   }
 
-  update(dt, t, playerP, lightBoost = 0) {
+  update(dt, t, playerP, lightBoost = 0, traffic = null) {
     if (!this.visible) return;
     for (const it of this.items) {
       const r = it.route;
@@ -79,6 +79,32 @@ export class AmbientRacers {
           }
         }
       }
+
+      // Civilian traffic shares the road: pass same-direction cars and ease
+      // off for oncoming ones instead of driving through them.
+      if (traffic && traffic.visible) {
+        const fx = Math.sin(cur.heading), fz = Math.cos(cur.heading);
+        for (const o of traffic.items) {
+          const dx = o.x - cur.x, dz = o.z - cur.z;
+          if (Math.abs(dx) > 26 || Math.abs(dz) > 26) continue;
+          const ahead = dx * fx + dz * fz;
+          if (ahead < 0.5 || ahead > 24) continue;
+          const side = dx * Math.cos(cur.heading) - dz * Math.sin(cur.heading);
+          if (Math.abs(side) > 3.4) continue;
+          const oncoming = Math.abs(angleDiff(cur.heading, o.heading)) > Math.PI / 2;
+          if (oncoming) {
+            if (ahead < 14) {
+              target = Math.min(target, Math.max(4, o.speed * 0.7));
+              braking = true;
+            }
+          } else {
+            // Hold station behind slower traffic rather than squeezing past
+            // in the opposite lane.
+            target = Math.min(target, Math.max(3, o.speed * 0.9));
+            if (ahead < 12) braking = true;
+          }
+        }
+      }
       it.braking = braking;
       it.avoid = damp(it.avoid, avoidTarget, 2.2, dt);
       const latTarget = it.lane + it.avoid + Math.sin(t * 0.45 + it.wobble) * 0.22;
@@ -91,6 +117,10 @@ export class AmbientRacers {
       it.steerTarget = clamp(dhNow * 1.6, -0.5, 0.5);
       it.rollTarget = clamp(dhNow * 1.6, -0.055, 0.055);
       this._place(it, dt, false, lightBoost);
+      if (playerP) {
+        const pdx = it.x - playerP.x, pdz = it.z - playerP.z;
+        it.vehicle.root.visible = this.visible && pdx * pdx + pdz * pdz < 550 * 550;
+      }
     }
   }
 

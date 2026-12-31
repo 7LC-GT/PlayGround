@@ -17,6 +17,7 @@ import { Vehicle } from './vehicle.js';
 import { GameAudio } from './audio.js';
 import { WeatherSystem } from './weather.js';
 import { AmbientRacers } from './ambientRacers.js';
+import { TrafficCars } from './traffic.js';
 import { EVENTS, WORLD, ROADS, REGION_NAMES, FIELDS, CAR_MODELS } from './config.js';
 import { prepareEvents, sampleRoute, samplePath, aiSpeedAt } from './events.js';
 import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
@@ -99,6 +100,7 @@ let player = null;
 let scene = null;
 let weather = null;
 let ambientRacers = null;
+let traffic = null;
 
 // Camera
 const cam = {
@@ -202,6 +204,7 @@ async function boot() {
     player = new Vehicle(scene, { color: pm.color, stripe: pm.stripe, accent: pm.accent, plate: 'DH 512 · FR', isPlayer: true });
     player.yOffset = 0.13;
     ambientRacers = new AmbientRacers(scene, world);
+    traffic = new TrafficCars(scene, world);
 
     // Start position: on the Route de la Vallée, heading toward the festival
     const sp = festivalStart();
@@ -236,7 +239,7 @@ async function boot() {
       goTo: (x, z, yaw = 0) => placePlayer(x, z, yaw, 0, true),
       tick: (dt = 1 / 60, n = 1) => { for (let i = 0; i < n; i++) updateFrame(dt); updateHud(0); drawMinimap(); },
       setWeather: (id, dur = 0) => weather.force(id, dur),
-      weather, ambientRacers, toast, continueDriving, exitToFestival,
+      weather, ambientRacers, traffic, toast, continueDriving, exitToFestival,
       get race() { return race; },
       get input() { return input; },
       get skill() { return skill; },
@@ -381,6 +384,8 @@ function stepPlayer(h, inputState) {
     p.vx = lerp(p.vx, 0, k * 0.06);
     p.vz = lerp(p.vz, 0, k * 0.06);
   }
+  // Civilian traffic: solid cars the player can bump into.
+  if (traffic) traffic.collidePlayer(p);
   return surface;
 }
 
@@ -939,7 +944,7 @@ function startGame() {
     'Bienvenue en Vallée de Lumière',
     COARSE
       ? 'Free roam · drive to a glowing event marker and tap Enter, or open the map to pick a race'
-      : 'Free roam · rival racers are cruising the valley · drive to a glowing event marker and press E',
+      : 'Free roam · rival racers and local traffic are cruising the valley · drive to a glowing event marker and press E',
     '#ffd24a', 4600,
   );
 }
@@ -1364,6 +1369,19 @@ function drawMinimap() {
       ctx.stroke();
     }
   }
+  // civilian traffic
+  if (traffic && traffic.visible) {
+    for (const a of traffic.items) {
+      if (Math.hypot(a.x - p.x, a.z - p.z) > viewR) continue;
+      ctx.beginPath();
+      ctx.arc(a.x, a.z, 6 / sc, 0, TAU);
+      ctx.fillStyle = '#' + a.color.toString(16).padStart(6, '0');
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+      ctx.lineWidth = 1.4 / sc;
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 
   // player arrow (centered, rotated to heading)
@@ -1659,6 +1677,16 @@ function drawFullMap() {
       'Mont Ventoux': [0, -28],
     }[r.name] || [0, 0];
     label(r.name.toUpperCase(), r.x + at[0] / sc, r.z + at[1] / sc, 'rgba(255,255,255,0.34)', 9.5, 800, 0);
+  }
+
+  // civilian traffic (shown when roaming; the map pauses the simulation)
+  if (traffic && game.mode === 'free') {
+    for (const a of traffic.items) {
+      ctx.beginPath(); ctx.arc(X(a.x), Z(a.z), 4, 0, TAU);
+      ctx.fillStyle = '#' + a.color.toString(16).padStart(6, '0');
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(8,12,22,0.85)'; ctx.lineWidth = 1.4; ctx.stroke();
+    }
   }
 
   // event pins
@@ -1969,7 +1997,12 @@ function updateFrame(dt) {
   if (ambientRacers) {
     const freeRoam = game.mode === 'free';
     ambientRacers.setVisible(freeRoam);
-    if (freeRoam && !game.paused) ambientRacers.update(dt, t, player.physics, weather.headlights);
+    if (freeRoam && !game.paused) ambientRacers.update(dt, t, player.physics, weather.headlights, traffic);
+  }
+  if (traffic) {
+    const freeRoam = game.mode === 'free';
+    traffic.setVisible(freeRoam);
+    if (freeRoam && !game.paused) traffic.update(dt, t, player.physics, weather.headlights, ambientRacers);
   }
 
   // event marker animation
