@@ -118,13 +118,18 @@ export class VehiclePhysics {
     let reversing = false;
     if (brake > 0.01) {
       if (vLong > 0.45) brakeAccel = brake * 16.5;
-      else if (vLong > -13 && throttle < 0.2) { reverseAccel = -brake * 5.8; reversing = true; }
-      else if (vLong <= -0.45) brakeAccel = -brake * 13.0;
+      else if (vLong > -13 && throttle < 0.2) {
+        const reverseBlend = smoothstep(0.45, 2.8, -vLong);
+        reverseAccel = -brake * lerp(7.2, 5.8, reverseBlend);
+        reversing = true;
+      } else if (vLong <= -0.45) brakeAccel = -brake * 13.0;
     }
     if (throttle > 0.01 && vLong < -0.5) {
-      brakeAccel = -throttle * 12.0;
+      const transition = clamp((-vLong - 0.5) / 4.5, 0, 1);
+      brakeAccel = throttle * lerp(12.0, 7.5, transition);
       engineAccel = 0;
       reverseAccel = 0;
+      reversing = false;
     }
     this.reverse = reversing || (vLong < -0.3 && brake > 0.1);
 
@@ -164,6 +169,7 @@ export class VehiclePhysics {
     const rearLongUse = clamp(Math.abs(engineAccel - Math.sign(vLong) * (brakeAccel * 0.35 + handbrake * 4.0)) / Math.max(maxR, 1), 0, 1.15);
     let rearCap = maxR * Math.sqrt(Math.max(0.1, 1 - 0.78 * rearLongUse * rearLongUse));
     if (handbrake > 0.05) rearCap *= lerp(1, 0.3, handbrake);
+    if (!reversing) rearCap *= lerp(0.9, 1.08, clamp(absSpeed / 18, 0, 1));
     rearCap *= (this.rearGripMul ?? 1);
     if (surface.grip < 0.8) rearCap *= 0.97; // loose surfaces are a little more progressive
     const frontCap = maxF * Math.sqrt(Math.max(0.2, 1 - 0.28 * clamp(brakeAccel * 0.55 / Math.max(maxF, 1), 0, 1) ** 2));

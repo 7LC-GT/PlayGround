@@ -7,8 +7,8 @@
   <meta name="description" content="Driving Horizons: France — an open-world racing festival through the golden-hour Vallée de Lumière." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1326'/%3E%3Cpath d='M12 46 26 16h10L22 46Zm20 0 14-30h10L32 46Z' fill='%23ffd24a'/%3E%3C/svg%3E" />
   <title>Driving Horizons: France</title>
-  <script type="module" crossorigin src="./assets/index-CJrQ2sHh.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-CjTM9SsC.css">
+  <script type="module" crossorigin src="./assets/index-C1INg4c9.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DqYPn0GR.css">
 </head>
 <body>
   <div id="app">
@@ -208,6 +208,18 @@
           <button id="restart-btn" class="btn-ghost">Restart Event</button>
           <button id="pause-map-btn" class="btn-ghost">Open Map</button>
           <button id="quit-event-btn" class="btn-ghost">Exit to Festival</button>
+        </div>
+        <div class="settings-grid" aria-label="Graphics and audio settings">
+          <label>Graphics
+            <select id="quality-setting">
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </label>
+          <label class="toggle-row"><span>Music</span><input id="music-setting" type="checkbox" checked></label>
+          <label class="toggle-row"><span>HDR &amp; Bloom</span><input id="hdr-setting" type="checkbox" checked></label>
+          <label class="toggle-row"><span>Motion Blur</span><input id="motion-setting" type="checkbox" checked></label>
         </div>
         <div class="controls-grid">
           <div><kbd>W</kbd><kbd>↑</kbd><span>Throttle</span></div>

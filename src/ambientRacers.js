@@ -124,6 +124,38 @@ export class AmbientRacers {
     }
   }
 
+  collidePlayer(p) {
+    if (!this.visible || !p) return false;
+    let collided = false;
+    for (const it of this.items) {
+      const dx = p.x - it.x, dz = p.z - it.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 3.25) continue;
+
+      const cos = Math.cos(it.heading), sin = Math.sin(it.heading);
+      const localX = dx * cos - dz * sin;
+      const localZ = dx * sin + dz * cos;
+      if (Math.abs(localX) > 2.25 || Math.abs(localZ) > 4.05) continue;
+
+      const nx = dist > 0.01 ? dx / dist : -Math.sin(it.heading);
+      const nz = dist > 0.01 ? dz / dist : Math.cos(it.heading);
+      const overlap = 2.75 - dist;
+      if (overlap > 0) {
+        p.x += nx * overlap * 0.62;
+        p.z += nz * overlap * 0.62;
+      }
+
+      const closing = p.vx * nx + p.vz * nz - it.speed * (nx * Math.sin(it.heading) + nz * Math.cos(it.heading));
+      const impact = clamp(Math.abs(closing), 0, 18);
+      p.vx += nx * (2.8 + impact * 0.48);
+      p.vz += nz * (2.8 + impact * 0.48);
+      p.yawRate += (localX >= 0 ? 1 : -1) * clamp(impact * 0.035, 0.08, 0.62);
+      p.speed = Math.hypot(p.vx, p.vz);
+      collided = true;
+    }
+    return collided;
+  }
+
   _place(it, dt, instant, lightBoost = 0) {
     const s = sampleRoute(it.route, it.cum, it.lateral);
     const v = it.vehicle;

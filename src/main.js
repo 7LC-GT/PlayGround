@@ -69,6 +69,7 @@ const dom = {
   mapOverlay: $('map-overlay'), mapClose: $('map-close'), eventList: $('event-list'), mapCanvas: $('map-canvas'),
   eventDetail: $('event-detail'), mapWrap: document.querySelector('.map-canvas-wrap'),
   pauseOverlay: $('pause-overlay'), resumeBtn: $('resume-btn'), restartBtn: $('restart-btn'), pauseMapBtn: $('pause-map-btn'), quitBtn: $('quit-event-btn'),
+  qualitySetting: $('quality-setting'), musicSetting: $('music-setting'), hdrSetting: $('hdr-setting'), motionSetting: $('motion-setting'),
   resultsOverlay: $('results-overlay'), resultsKicker: $('results-kicker'), resultsTitle: $('results-title'),
   resultsMedal: $('results-medal'), resultsHeadline: $('results-headline'), resultStats: $('result-stats'), resultReward: $('result-reward'),
   resultContinue: $('result-continue'), resultRetry: $('result-retry'), resultMap: $('result-map'),
@@ -111,13 +112,28 @@ const cam = {
   look: new THREE.Vector3(),
   shake: 0,
   orbit: 0.9,
+  lookOrbit: 0,
+  zoom: 1,
   fov: 58,
   snap: true,
 };
+
+const settings = {
+  quality: 'high',
+  music: true,
+  hdr: true,
+  motion: true,
+};
+try {
+  const saved = JSON.parse(localStorage.getItem('horizons-settings') || '{}');
+  if (saved && typeof saved === 'object') Object.assign(settings, saved);
+} catch (_) {}
 const camModes = [
   { name: 'Chase', dist: 7.4, height: 2.75, ahead: 2.4, fov: 58, side: 0 },
   { name: 'Close', dist: 5.3, height: 2.05, ahead: 1.8, fov: 64, side: 0 },
   { name: 'Hood', dist: 0, height: 0, ahead: 0, fov: 72, side: 0 },
+  { name: 'Interior', dist: -0.15, height: 1.02, ahead: 4.8, fov: 68, side: 0 },
+  { name: 'Cinematic', dist: 9.8, height: 3.9, ahead: 1.6, fov: 50, side: 0.9 },
 ];
 
 // ---------------------------------------------------------------------------
@@ -391,8 +407,9 @@ function stepPlayer(h, inputState) {
     p.vx = lerp(p.vx, 0, k * 0.06);
     p.vz = lerp(p.vz, 0, k * 0.06);
   }
-  // Civilian traffic: solid cars the player can bump into.
+  // Civilian and ambient traffic: solid cars the player can bump into.
   if (traffic) traffic.collidePlayer(p);
+  if (ambientRacers) ambientRacers.collidePlayer(p);
   return surface;
 }
 
@@ -451,48 +468,53 @@ function updateChaseCamera(dt, active) {
   const carY = terrainHeight(p.x, p.z) + 0.14;
   const speed = p.speed;
   const speedK = clamp(speed / 64, 0, 1);
+  const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+  const lx = Math.cos(p.yaw), lz = -Math.sin(p.yaw);
 
-  if (m.dist === 0) {
-    // Hood / bonnet camera
-    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-    cam.pos.set(p.x + fx * 0.55, carY + 1.26 - Math.abs(p.longAccel) * 0.001, p.z + fz * 0.55);
-    cam.look.set(p.x + fx * 24, carY + 1.0, p.z + fz * 24);
-    applyCamera(dt, m.fov + speedK * 9, true);
-    return;
-  }
-
-  // Chase yaw follows the car, blending slightly toward the velocity heading in a slide
-  let targetYaw = p.yaw;
-  if (speed > 3.5) {
-    const velYaw = Math.atan2(p.vx, p.vz);
-    targetYaw = p.yaw + angleDiff(p.yaw, velYaw) * 0.42;
-  }
-  if (!active) targetYaw = p.yaw;
-  cam.yaw += angleDiff(cam.yaw, targetYaw) * (1 - Math.exp(-dt * (active ? 4.6 : 2.6)));
-  const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
-  const dist = m.dist + speedK * 1.35;
-  const height = m.height + speedK * 0.25;
-  let tx = p.x - fx * dist, tz = p.z - fz * dist;
-  let ty = carY + height;
-  // keep the camera above the terrain
-  const groundY = terrainHeight(tx, tz);
-  if (ty < groundY + 0.95) ty = groundY + 0.95;
-
-  if (cam.snap) {
-    cam.pos.set(tx, ty, tz);
-    cam.look.set(p.x + Math.sin(p.yaw) * m.ahead, carY + 1.0, p.z + Math.cos(p.yaw) * m.ahead);
-    cam.snap = false;
+  if (m.name === 'Hood') {
+    cam.pos.set(p.x + fx * 0.55 * cam.zoom, carY + 1.26, p.z + fz * 0.55 * cam.zoom);
+  } else if (m.name === 'Interior') {
+    cam.pos.set(p.x + fx * 0.18 - lx * 0.38, carY + 1.42, p.z + fz * 0.18 - lz * 0.38);
   } else {
-    const k = 1 - Math.exp(-dt * 7.5);
-    cam.pos.x = lerp(cam.pos.x, tx, k);
-    cam.pos.y = lerp(cam.pos.y, ty, 1 - Math.exp(-dt * 5.5));
-    cam.pos.z = lerp(cam.pos.z, tz, k);
-    const lk = 1 - Math.exp(-dt * 9);
-    cam.look.x = lerp(cam.look.x, p.x + Math.sin(p.yaw) * m.ahead, lk);
-    cam.look.y = lerp(cam.look.y, carY + 1.0, lk);
-    cam.look.z = lerp(cam.look.z, p.z + Math.cos(p.yaw) * m.ahead, lk);
+    let targetYaw = p.yaw;
+    if (active && speed > 3.5) {
+      const velYaw = Math.atan2(p.vx, p.vz);
+      targetYaw = p.yaw + angleDiff(p.yaw, velYaw) * 0.42;
+    }
+    cam.yaw += angleDiff(cam.yaw, targetYaw) * (1 - Math.exp(-dt * (active ? 4.6 : 2.6)));
+    const cy = cam.yaw + cam.lookOrbit * 0.18;
+    const cfx = Math.sin(cy), cfz = Math.cos(cy);
+    const dist = (m.dist + speedK * (m.name === 'Cinematic' ? 0.8 : 1.35)) * cam.zoom;
+    const height = m.height + speedK * 0.25;
+    let tx = p.x - cfx * dist + lx * m.side;
+    let tz = p.z - cfz * dist + lz * m.side;
+    let ty = carY + height;
+    const groundY = terrainHeight(tx, tz);
+    if (ty < groundY + 0.95) ty = groundY + 0.95;
+    if (cam.snap) cam.pos.set(tx, ty, tz);
+    else {
+      const k = 1 - Math.exp(-dt * 7.5);
+      cam.pos.x = lerp(cam.pos.x, tx, k);
+      cam.pos.y = lerp(cam.pos.y, ty, 1 - Math.exp(-dt * 5.5));
+      cam.pos.z = lerp(cam.pos.z, tz, k);
+    }
   }
-  applyCamera(dt, m.fov + speedK * 9.5, false);
+
+  const lookYaw = p.yaw + cam.lookOrbit;
+  const lookFx = Math.sin(lookYaw), lookFz = Math.cos(lookYaw);
+  const lookAhead = m.name === 'Hood' ? 24 : m.name === 'Interior' ? 30 : m.ahead;
+  const lk = 1 - Math.exp(-dt * 9);
+  const tx = p.x + lookFx * lookAhead;
+  const ty = carY + 1.0;
+  const tz = p.z + lookFz * lookAhead;
+  if (cam.snap) cam.look.set(tx, ty, tz);
+  else {
+    cam.look.x = lerp(cam.look.x, tx, lk);
+    cam.look.y = lerp(cam.look.y, ty, lk);
+    cam.look.z = lerp(cam.look.z, tz, lk);
+  }
+  cam.snap = false;
+  applyCamera(dt, m.fov / cam.zoom + speedK * (m.name === 'Hood' ? 9 : 9.5), m.name === 'Hood');
 }
 
 function applyCamera(dt, targetFov, instant = false) {
@@ -1853,6 +1875,46 @@ function bindUI(renderer, camera) {
   });
 
   window.addEventListener('keyup', (e) => input.keys.delete(e.code));
+
+  // 540-degree camera orbit (mouse wheel zoom + drag/touch look) and key orbit.
+  window.addEventListener('wheel', (e) => {
+    if (game.paused || mapState.open) return;
+    cam.zoom = clamp(cam.zoom + e.deltaY * 0.0006, 0.72, 1.55);
+  }, { passive: true });
+
+  let lookPointer = null;
+  let lookX = 0;
+  window.addEventListener('pointerdown', (e) => {
+    if (game.paused || mapState.open || e.pointerType === 'mouse' && e.buttons !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('#touch-controls, .overlay, button')) return;
+    lookPointer = e.pointerId;
+    lookX = e.clientX;
+  });
+  window.addEventListener('pointermove', (e) => {
+    if (lookPointer !== e.pointerId) return;
+    cam.lookOrbit = clamp(cam.lookOrbit + (e.clientX - lookX) * 0.012, -Math.PI * 1.5, Math.PI * 1.5);
+    lookX = e.clientX;
+  });
+  window.addEventListener('pointerup', (e) => { if (lookPointer === e.pointerId) lookPointer = null; });
+  window.addEventListener('pointercancel', () => { lookPointer = null; });
+
+  const applySettings = () => {
+    localStorage.setItem('horizons-settings', JSON.stringify(settings));
+    if (audio.setMuted) audio.setMuted(!settings.music);
+    if (bloomPass) bloomPass.enabled = settings.hdr && !softwareRenderer;
+    if (composer) composer.enabled = settings.hdr && !softwareRenderer;
+    if (rendererRef) {
+      let pr = 1;
+      if (settings.quality === 'high') pr = Math.min(window.devicePixelRatio || 1, TOUCH_UI ? 1.25 : 1.5);
+      if (settings.quality === 'medium') pr = Math.min(window.devicePixelRatio || 1, TOUCH_UI ? 0.9 : 1.1);
+      if (settings.quality === 'low') pr = 0.72;
+      if (!softwareRenderer) {
+        rendererRef.setPixelRatio(pr);
+        rendererRef.setSize(window.innerWidth, window.innerHeight);
+        if (composer) { composer.setPixelRatio(pr); composer.setSize(window.innerWidth, window.innerHeight); }
+      }
+    }
+  };
   window.addEventListener('blur', () => { input.keys.clear(); clearTouch(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { input.keys.clear(); clearTouch(); } });
 
@@ -1917,6 +1979,18 @@ function bindUI(renderer, camera) {
     openMap();
   });
   dom.quitBtn.addEventListener('click', quitFromPause);
+
+  if (dom.qualitySetting) {
+    dom.qualitySetting.value = settings.quality;
+    dom.musicSetting.checked = settings.music;
+    dom.hdrSetting.checked = settings.hdr;
+    dom.motionSetting.checked = settings.motion;
+    dom.qualitySetting.addEventListener('change', () => { settings.quality = dom.qualitySetting.value; applySettings(); });
+    dom.musicSetting.addEventListener('change', () => { settings.music = dom.musicSetting.checked; applySettings(); });
+    dom.hdrSetting.addEventListener('change', () => { settings.hdr = dom.hdrSetting.checked; applySettings(); });
+    dom.motionSetting.addEventListener('change', () => { settings.motion = dom.motionSetting.checked; applySettings(); });
+    applySettings();
+  }
 
   dom.resultContinue.addEventListener('click', () => { continueDriving(); audio.click(); });
   dom.resultRetry.addEventListener('click', () => { retryEvent(); });
