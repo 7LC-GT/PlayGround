@@ -185,7 +185,17 @@ button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 #hud { position: fixed; inset: 0; z-index: 20; pointer-events: none; user-select: none; }
 #hud button, #hud .next-event { pointer-events: auto; }
 
-.hud-top-left { position: absolute; top: 22px; left: 26px; }
+.hud-top-left { position: absolute; top: 22px; left: 26px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.weather-chip { display: flex; align-items: center; gap: 9px; padding: 6px 13px 6px 8px; border-radius: 100px; background: rgba(8, 15, 30, 0.56); border: 1px solid var(--line); backdrop-filter: blur(10px); }
+.weather-ico { width: 27px; height: 27px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; line-height: 1; background: rgba(255, 210, 74, 0.16); color: var(--gold); transition: background 0.4s ease, color 0.4s ease; }
+.weather-txt b { display: block; font: 800 10px/1 var(--ui); letter-spacing: 0.06em; color: rgba(255, 255, 255, 0.92); white-space: nowrap; }
+.weather-txt small { display: block; margin-top: 3px; font: 800 7.5px/1 var(--ui); letter-spacing: 0.13em; color: rgba(255, 255, 255, 0.46); }
+.weather-chip[data-state="breezy"] .weather-ico { color: #ffc66d; background: rgba(255, 180, 80, 0.17); }
+.weather-chip[data-state="overcast"] .weather-ico { color: #cbd6e4; background: rgba(170, 190, 215, 0.17); }
+.weather-chip[data-state="rain"] .weather-ico { color: #8ecbff; background: rgba(90, 160, 230, 0.2); }
+.weather-chip[data-state="mist"] .weather-ico { color: #e4d6c4; background: rgba(220, 205, 185, 0.17); }
+.weather-chip.changing .weather-ico { animation: weatherPulse 1.1s ease-in-out infinite; }
+@keyframes weatherPulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.86); opacity: 0.55; } }
 .hud-brand { display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px 9px 12px; border-radius: 100px; font: 800 10px/1 var(--ui); letter-spacing: 0.18em; color: rgba(255, 255, 255, 0.86); }
 .hud-brand .brand-chev { width: 22px; height: 16px; color: var(--gold); }
 .hud-brand b { font: 400 16px/1 var(--display); letter-spacing: 0.12em; color: var(--gold); margin-left: 2px; }
@@ -240,7 +250,7 @@ button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .skill-sub { margin-top: 4px; font: 700 8.5px/1.2 var(--ui); letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.45); }
 
 /* Race panels */
-.race-panel { position: absolute; left: 28px; top: 92px; width: 312px; display: flex; flex-direction: column; gap: 10px; }
+.race-panel { position: absolute; left: 28px; top: 122px; width: 312px; display: flex; flex-direction: column; gap: 10px; }
 #leaderboard, #targets { padding: 9px 10px; border-radius: 16px; }
 #leaderboard:empty, #targets:empty { display: none; }
 .lb-row { display: flex; align-items: center; gap: 8px; padding: 5px 7px; border-radius: 9px; font: 700 11.5px/1 var(--ui); color: rgba(255, 255, 255, 0.82); }
@@ -431,6 +441,7 @@ button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
   .hdr-chip small { display: none; }
   .race-panel { width: 286px; }
   .free-panel { width: 292px; }
+  .menu-desc { max-width: 410px; }
   .map-grid { grid-template-columns: 286px minmax(0, 1fr) 292px; }
 }
 
@@ -445,7 +456,7 @@ button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
   .minimap-wrap { left: 18px; bottom: 18px; }
   .speedo-wrap { right: 18px; bottom: 18px; }
   .speedo { width: 270px; }
-  .race-panel { left: 18px; top: 86px; }
+  .race-panel { left: 18px; top: 116px; }
   .map-grid { grid-template-columns: 250px minmax(0, 1fr) 264px; }
   .edition { display: none; }
 }

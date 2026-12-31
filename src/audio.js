@@ -54,6 +54,7 @@ export class GameAudio {
       this.squeal = mkNoise('bandpass', 2000, 7, 0);
       this.wind = mkNoise('lowpass', 520, 0.8, 0);
       this.rumble = mkNoise('lowpass', 150, 1.0, 0);
+      this.rain = mkNoise('bandpass', 1400, 0.45, 0);
       this.ready = true;
     } catch (err) {
       console.warn('Audio init failed', err);
@@ -67,6 +68,14 @@ export class GameAudio {
   setMuted(m) {
     this.muted = m;
     if (this.master) this.master.gain.setTargetAtTime(m ? 0 : this.volume, this.ctx.currentTime, 0.05);
+  }
+
+  setRain(amount, active = true) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const a = active ? Math.max(0, Math.min(1, amount)) : 0;
+    this.rain.g.gain.setTargetAtTime(a * 0.13, t, 0.6);
+    this.rain.f.frequency.setTargetAtTime(950 + a * 850, t, 0.5);
   }
 
   update({ rpm = 950, throttle = 0, speed = 0, screech = 0, offroad = 0, active = true, gear = 1 }) {
@@ -115,4 +124,19 @@ export class GameAudio {
   countdown(go = false) { if (go) this.beep(980, 0.45, 0.2, 'triangle'); else this.beep(520, 0.18, 0.16, 'triangle'); }
   success() { this.chord([523.25, 659.25, 783.99, 1046.5], 0.55, 0.11, 0.09); }
   fail() { this.chord([330, 277, 220], 0.5, 0.1, 0.12); }
+
+  thunder() {
+    if (!this.ready || this.muted || !this.noiseBuf) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const src = ctx.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true;
+    const f = ctx.createBiquadFilter(); f.type = 'lowpass';
+    f.frequency.setValueAtTime(260, t);
+    f.frequency.exponentialRampToValueAtTime(55, t + 1.5);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.32, t + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 1.7);
+    src.connect(f); f.connect(g); g.connect(this.master);
+    src.start(t); src.stop(t + 1.8);
+  }
 }

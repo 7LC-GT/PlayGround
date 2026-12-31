@@ -22,6 +22,11 @@ uniform vec3 sunColor;
 uniform vec3 zenith;
 uniform vec3 horizon;
 uniform vec3 groundCol;
+uniform vec3 cloudDark;
+uniform vec3 cloudLit;
+uniform float cloudCover;
+uniform float cloudOpacity;
+uniform float flash;
 uniform float cloudShift;
 varying vec3 vDir;
 
@@ -70,16 +75,20 @@ void main() {
     float n1 = fbm(cuv * 1.25 + wind + vec2(1.7, 0.3));
     float n2 = fbm(cuv * 3.4 + wind * 1.8 + vec2(8.2, 2.6));
     float density = n1 * 0.68 + n2 * 0.32;
-    float cloud = smoothstep(0.50, 0.78, density);
+    float thr = mix(0.50, 0.18, clamp(cloudCover, 0.0, 1.0));
+    float cloud = smoothstep(thr, thr + 0.28, density);
     // wispy streaks higher up
-    float streak = smoothstep(0.56, 0.8, fbm(vec2(cuv.x * 0.7 + wind.x, cuv.y * 2.6 + 4.0)));
-    cloud = max(cloud, streak * 0.5 * smoothstep(0.6, 0.25, abs(h - 0.32)));
-    vec3 cloudDark = vec3(0.46, 0.46, 0.62);
-    vec3 cloudLit = vec3(1.34, 0.94, 0.70);
-    vec3 ccol = mix(cloudDark, cloudLit, 0.35 + 0.65 * pow(sd, 2.2) + 0.35 * (density - 0.5));
-    ccol += vec3(1.2, 0.58, 0.28) * pow(sd, 7.0) * 1.4;
+    float sLo = max(0.30, 0.56 - cloudCover * 0.30);
+    float sHi = max(0.48, 0.80 - cloudCover * 0.30);
+    float streak = smoothstep(sLo, sHi, fbm(vec2(cuv.x * 0.7 + wind.x, cuv.y * 2.6 + 4.0)));
+    cloud = max(cloud, streak * (0.5 + cloudCover * 0.4) * smoothstep(0.6, 0.25, abs(h - 0.32)));
+    // Heavy cloud decks close up into a solid overcast layer
+    float overcast = smoothstep(0.55, 1.0, cloudCover);
+    cloud = max(cloud, overcast * 0.82 * smoothstep(0.02, 0.2, h));
+    vec3 ccol = mix(cloudDark, cloudLit, clamp(0.35 + 0.65 * pow(sd, 2.2) + 0.35 * (density - 0.5), 0.0, 1.0));
+    ccol += vec3(1.2, 0.58, 0.28) * pow(sd, 7.0) * 1.4 * (1.0 - cloudCover * 0.75);
     float fade = smoothstep(0.015, 0.17, h);
-    col = mix(col, ccol, cloud * fade * 0.86);
+    col = mix(col, ccol, cloud * fade * cloudOpacity);
   }
 
   // HDR sun disc
@@ -90,6 +99,7 @@ void main() {
   if (h < 0.0) {
     col = mix(horizon * 0.72, groundCol, smoothstep(0.0, -0.12, h));
   }
+  col += vec3(0.72, 0.80, 1.0) * flash;
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -219,6 +229,11 @@ export class World {
       zenith: { value: new THREE.Color(0.025, 0.105, 0.36) },
       horizon: { value: new THREE.Color(1.12, 0.58, 0.31) },
       groundCol: { value: new THREE.Color(0.20, 0.16, 0.13) },
+      cloudDark: { value: new THREE.Color(0.46, 0.46, 0.62) },
+      cloudLit: { value: new THREE.Color(1.34, 0.94, 0.70) },
+      cloudCover: { value: 0 },
+      cloudOpacity: { value: 0.86 },
+      flash: { value: 0 },
       cloudShift: { value: 0 },
     };
     this.skyUniforms = uniforms;
@@ -232,11 +247,16 @@ export class World {
 
     const hemi = new THREE.HemisphereLight(0x9fc4ff, 0x6e563b, 0.9);
     this.scene.add(hemi);
+    this.hemi = hemi;
 
     const sun = new THREE.DirectionalLight(0xffd0a0, 3.7);
     sun.castShadow = true;
-    const isSoftware = /SwiftShader|llvmpipe|Software/i.test(this.renderer.getContext().getParameter(this.renderer.getContext().RENDERER) || '');
+    const gl = this.renderer.getContext();
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererName = (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
+    const isSoftware = /SwiftShader|llvmpipe|Software/i.test(rendererName);
     this.isSoftware = isSoftware;
+    this.rendererName = rendererName;
     sun.shadow.mapSize.set(isSoftware ? 1024 : 2048, isSoftware ? 1024 : 2048);
     sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
     sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
@@ -250,6 +270,7 @@ export class World {
     const rim = new THREE.DirectionalLight(0x7fa6ff, 0.55);
     rim.position.set(120, 80, -160);
     this.scene.add(rim);
+    this.rim = rim;
 
     // Soft sun flare billboard
     const flareMat = new THREE.SpriteMaterial({
@@ -270,6 +291,11 @@ export class World {
       zenith: { value: this.skyUniforms.zenith.value.clone() },
       horizon: { value: this.skyUniforms.horizon.value.clone() },
       groundCol: { value: new THREE.Color(0.10, 0.09, 0.07) },
+      cloudDark: { value: new THREE.Color(0.46, 0.46, 0.62) },
+      cloudLit: { value: new THREE.Color(1.34, 0.94, 0.70) },
+      cloudCover: { value: 0 },
+      cloudOpacity: { value: 0.86 },
+      flash: { value: 0 },
       cloudShift: { value: 0.0 },
     });
     const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20), envMat);
@@ -555,10 +581,38 @@ export class World {
     return { ...surfaceAt(x, z), onRoad: false };
   }
 
+  // ---------- Weather response ----------
+  setWetness(wet) {
+    const w = clamp(wet, 0, 1);
+    const M = this.materials;
+    if (!M) return;
+    M.asphalt.roughness = lerp(0.82, 0.27, w);
+    M.asphalt.color.setScalar(lerp(1, 0.72, w));
+    M.asphalt.envMapIntensity = lerp(0.55, 1.42, w);
+    M.gravel.roughness = lerp(0.95, 0.66, w);
+    M.gravel.color.setScalar(lerp(1, 0.8, w));
+    M.gravel.envMapIntensity = lerp(0.35, 0.72, w);
+    M.terrain.roughness = lerp(1.0, 0.84, w);
+    M.terrain.color.setScalar(lerp(1, 0.82, w));
+    M.terrain.envMapIntensity = lerp(0.45, 0.72, w);
+    const cropDark = lerp(1, 0.86, w);
+    M.lavender.color.setScalar(cropDark);
+    M.vineyard.color.setScalar(cropDark);
+    M.sunflower.color.setScalar(cropDark);
+    M.shoulder.color.setScalar(lerp(1, 0.8, w));
+    if (this.water) {
+      M.water.roughness = lerp(0.06, 0.04, w);
+    }
+  }
+
   // ---------- Update ----------
   update(dt, time, camera, focus) {
     this.skyMesh.position.copy(camera.position);
-    this.skyUniforms.cloudShift.value = time * 0.006;
+    this.cloudShiftAcc = (this.cloudShiftAcc || 0) + dt * 0.006 * (this.windSpeed ?? 1);
+    this.skyUniforms.cloudShift.value = this.cloudShiftAcc;
+    if (this.flare) {
+      this.flare.position.copy(camera.position).addScaledVector(this.sunDir, 1150);
+    }
     if (this.lake) {
       this.materials.water.normalMap.offset.set(time * 0.012, time * 0.007);
     }

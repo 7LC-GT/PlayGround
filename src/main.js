@@ -15,6 +15,8 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { World } from './world.js';
 import { Vehicle } from './vehicle.js';
 import { GameAudio } from './audio.js';
+import { WeatherSystem } from './weather.js';
+import { AmbientRacers } from './ambientRacers.js';
 import { EVENTS, WORLD, ROADS, REGION_NAMES, FIELDS, CAR_MODELS } from './config.js';
 import { prepareEvents, sampleRoute, samplePath, aiSpeedAt } from './events.js';
 import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
@@ -57,6 +59,7 @@ const dom = {
   leaderboard: $('leaderboard'), targets: $('targets'),
   minimap: $('minimap'), prompt: $('prompt'), promptEvent: $('prompt-event'), countdown: $('countdown'), toasts: $('toasts'),
   audioBtn: $('audio-btn'), mapBtn: $('map-btn'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'),
+  weatherChip: $('weather-chip'), weatherIcon: $('weather-icon'), weatherName: $('weather-name'), weatherNext: $('weather-next'),
   mapOverlay: $('map-overlay'), mapClose: $('map-close'), eventList: $('event-list'), mapCanvas: $('map-canvas'),
   eventDetail: $('event-detail'), mapWrap: document.querySelector('.map-canvas-wrap'),
   pauseOverlay: $('pause-overlay'), resumeBtn: $('resume-btn'), restartBtn: $('restart-btn'), pauseMapBtn: $('pause-map-btn'), quitBtn: $('quit-event-btn'),
@@ -90,6 +93,8 @@ let race = null;
 let world = null;
 let player = null;
 let scene = null;
+let weather = null;
+let ambientRacers = null;
 
 // Camera
 const cam = {
@@ -152,7 +157,11 @@ async function boot() {
 
     const canvas = $('game-canvas');
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    const gl = renderer.getContext();
+    const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
+    const rendererName = (dbgInfo ? gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
+    const softwareGL = /SwiftShader|llvmpipe|Software/i.test(rendererName);
+    const pixelRatio = softwareGL ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     renderer.setPixelRatio(pixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
@@ -170,6 +179,17 @@ async function boot() {
     world = new World(scene, renderer);
     game.eventData = prepareEvents(world);
 
+    // Automatic dynamic weather (golden hour → breeze → overcast → rain → mist)
+    weather = new WeatherSystem(world, scene, renderer, {
+      onChange: (s) => {
+        if (game.mode === 'free' || game.mode === 'event' || game.mode === 'results') {
+          toast(`Weather · ${s.label}`, s.blurb, s.accent, 3000);
+          if (audio.ready && !audio.muted) audio.beep(740, 0.18, 0.06, 'sine');
+        }
+      },
+      onLightning: () => { audio.thunder(); },
+    });
+
     if (progress) progress.style.width = '78%';
     await nextFrame();
 
@@ -177,14 +197,15 @@ async function boot() {
     const pm = CAR_MODELS.player;
     player = new Vehicle(scene, { color: pm.color, stripe: pm.stripe, accent: pm.accent, plate: 'DH 512 · FR', isPlayer: true });
     player.yOffset = 0.13;
+    ambientRacers = new AmbientRacers(scene, world);
 
-    // Start position: on the Route de la Vallée near the festival
-    const startRoute = world.routes.grand;
-    const sInfo = world.nearestOnRoute('grand', 46, 128);
-    const sp = sampleRoute(startRoute, sInfo.cum, -2.2);
+    // Start position: on the Route de la Vallée, heading toward the festival
+    const sp = festivalStart();
     placePlayer(sp.x, sp.z, sp.heading, 0, true);
 
+    softwareRenderer = !!world.isSoftware;
     setupComposer(renderer, scene, camera);
+    if (softwareRenderer) composer.setPixelRatio(1);
     setupParticles();
     setupRpmTicks();
     buildEventListStatic();
@@ -205,6 +226,20 @@ async function boot() {
     setTimeout(() => { dom.loader.style.display = 'none'; }, 700);
 
     startLoops(renderer, scene, camera);
+    // Small debug / automation surface (used by the headless test harness).
+    window.__DH = {
+      game, world, player, cam, renderer, scene, camera, startGame, startEvent, openMap, closeMap, togglePause,
+      goTo: (x, z, yaw = 0) => placePlayer(x, z, yaw, 0, true),
+      tick: (dt = 1 / 60, n = 1) => { for (let i = 0; i < n; i++) updateFrame(dt); updateHud(0); drawMinimap(); },
+      setWeather: (id, dur = 0) => weather.force(id, dur),
+      weather, ambientRacers, toast, continueDriving, exitToFestival,
+      get race() { return race; },
+      get input() { return input; },
+      get skill() { return skill; },
+      get software() { return softwareRenderer; },
+      get composer() { return composer; },
+      get audio() { return audio; },
+    };
   } catch (err) {
     console.error(err);
     dom.fatal.textContent = 'Unable to start Driving Horizons: ' + (err && err.message ? err.message : err);
@@ -292,6 +327,11 @@ function placePlayer(x, z, heading, speed = 0, snapCam = true) {
   }
 }
 
+function festivalStart() {
+  const info = world.nearestOnRoute('grand', -120, 185);
+  return sampleRoute(world.routes.grand, info.cum, -2.4);
+}
+
 function nearestRoadPoint(x, z, routeId = null) {
   let best = null;
   for (const r of ROADS) {
@@ -315,6 +355,8 @@ function resetToRoad() {
 function stepPlayer(h, inputState) {
   const p = player.physics;
   const surface = world.surfaceAtCar(p.x, p.z);
+  // Rain and mist reduce mechanical grip across every surface.
+  if (weather) surface.grip = (surface.grip ?? 1) * weather.grip;
   const n = terrainNormal(p.x, p.z, 1.5);
   const slope = { gx: n.x / n.y, gz: n.z / n.y };
   p.step(h, inputState, surface, slope);
@@ -480,6 +522,7 @@ function createRivals(ev, ed) {
     const r = {
       name: def.name, color: def.color, vehicle: v, dist: startDist, lateral, baseLateral: lateral,
       speed: 0, finished: false, finishTime: 0, phase: i * 1.7 + 0.6, skill: 0.97 + i * 0.012,
+      steer: 0, braking: false,
     };
     rivals.push(r);
     placeRival(r, ed, 0, true);
@@ -496,20 +539,26 @@ function placeRival(r, ed, dt, instant = false) {
     const s2 = samplePath(ed.aiPath, r.dist, lat);
     s.x = s2.x; s.z = s2.z; s.heading = s2.heading;
   }
+  const ahead = samplePath(ed.aiPath, Math.max(0, r.dist + 5), lat);
+  const dh = angleDiff(s.heading, ahead.heading);
   const v = r.vehicle;
   v.root.position.set(s.x, terrainHeight(s.x, s.z) + 0.03, s.z);
   v.root.rotation.y = s.heading;
-  // gentle body lean in corners
+  // body lean + steering angle in corners
   const b = v.model.body;
-  b.rotation.z = damp(b.rotation.z, clamp(Math.sin(game.time * 1.3 + r.phase) * 0.02, -0.04, 0.04), 5, dt || 1);
+  b.rotation.z = damp(b.rotation.z, clamp(dh * 0.9, -0.055, 0.055), 5, dt || 1);
+  r.steer = damp(r.steer || 0, clamp(dh * 2.4, -0.55, 0.55), 8, dt || 1);
   // spin wheels
   v.wheelSpin += (r.speed / 0.35) * (dt || 0);
   for (const w of v.model.wheels) {
     w.spin.rotation.x = v.wheelSpin;
-    if (w.front) w.pivot.rotation.y = Math.sin(game.time * 0.9 + r.phase) * 0.04;
+    if (w.front) w.pivot.rotation.y = r.steer;
   }
+  const boost = weather ? weather.headlights : 0;
   const mm = v.model.mats;
-  mm.tailMat.emissiveIntensity = r.speed > 1 ? 3.2 : 6.0;
+  mm.tailMat.emissiveIntensity = r.braking ? 9.0 + boost * 2 : 3.2 + boost * 1.4;
+  mm.headMat.emissiveIntensity = 5.2 + boost * 3.8;
+  mm.drlMat.emissiveIntensity = 6.5 + boost * 2.0;
 }
 
 function updateRivals(dt) {
@@ -521,16 +570,20 @@ function updateRivals(dt) {
       // ease to a stop just past the finish
       r.speed = damp(r.speed, 0, 1.5, dt);
       r.dist += r.speed * dt * 0.25;
+      r.braking = true;
       placeRival(r, ed, dt);
       continue;
     }
     // Rubber-band pacing keeps the pack close without being unfair
     const diff = race.playerDist - r.dist;
     let pace = clamp(1 + diff * 0.0021, 0.9, 1.055) * r.skill;
+    // Rivals also respect wet-weather grip a little
+    if (weather) pace *= 0.92 + 0.08 * weather.grip;
     // Slow down slightly when the player has finished
     if (race.phase === 'finished') pace = 0.96;
     const target = aiSpeedAt(ed, Math.max(0, r.dist)) * pace;
-    const rate = target > r.speed ? 6.8 : 13.5;
+    r.braking = target < r.speed - 0.25;
+    const rate = target > r.speed ? 6.0 : 12.5;
     r.speed += clamp(target - r.speed, -rate * dt, rate * dt);
     r.dist += r.speed * dt;
     // nudge around the player if alongside
@@ -642,7 +695,6 @@ function startEvent(id) {
   dom.targets.dataset.event = ev.id;
   race.uiAcc = 0;
 
-  setCountdown('3');
   race.countdownLast = 3;
   audio.countdown(false);
 
@@ -650,7 +702,6 @@ function startEvent(id) {
   cam.mode = 0;
   cam.yaw = start.heading;
   cam.snap = true;
-  hideCountdown();
   setCountdown('3');
   toast(ev.name, `${ev.tag} · ${ev.carClass}`, ev.accent, 2400);
 }
@@ -861,9 +912,7 @@ function exitToFestival() {
   show(dom.racePanel, false);
   show(dom.freePanel, true);
   show(dom.hud, true);
-  const startRoute = world.routes.grand;
-  const sInfo = world.nearestOnRoute('grand', 46, 128);
-  const sp = sampleRoute(startRoute, sInfo.cum, -2.2);
+  const sp = festivalStart();
   placePlayer(sp.x, sp.z, sp.heading, 0, true);
   skill.active = false;
   audio.click();
@@ -881,7 +930,7 @@ function startGame() {
   cam.yaw = player.physics.yaw;
   cam.snap = true;
   skill.active = false;
-  toast('Bienvenue en Vallée de Lumière', 'Free roam · drive to a glowing event marker and press E', '#ffd24a', 4200);
+  toast('Bienvenue en Vallée de Lumière', 'Free roam · rival racers are cruising the valley · drive to a glowing event marker and press E', '#ffd24a', 4600);
 }
 
 // ---------------------------------------------------------------------------
@@ -997,11 +1046,37 @@ function setText(el, key, val) {
   if (hudCache[key] !== val) { hudCache[key] = val; el.textContent = val; }
 }
 
+let weatherHudAcc = 0;
+function updateWeatherChip(dt = 0) {
+  if (!weather || !dom.weatherChip) return;
+  weatherHudAcc += dt;
+  const info = weather.getHud();
+  const key = info.id + info.phase;
+  if (hudCache.weatherKey !== key) {
+    hudCache.weatherKey = key;
+    dom.weatherName.textContent = info.label;
+    dom.weatherIcon.textContent = info.icon;
+    dom.weatherChip.dataset.state = info.id;
+    dom.weatherChip.classList.toggle('changing', info.phase === 'transition');
+    dom.weatherChip.title = info.blurb;
+  }
+  if (weatherHudAcc >= 0.2 || !hudCache.weatherNextText) {
+    weatherHudAcc = 0;
+    const secs = Math.max(0, Math.ceil(info.timer));
+    const text = info.phase === 'transition' ? 'CHANGING…' : (info.auto ? `AUTO · 0:${String(secs).padStart(2, '0')}` : 'MANUAL');
+    if (hudCache.weatherNextText !== text) {
+      hudCache.weatherNextText = text;
+      dom.weatherNext.textContent = text;
+    }
+  }
+}
+
 function updateCredits() {
   dom.credits.textContent = fmtInt(game.credits);
 }
 
 function updateHud(dt) {
+  updateWeatherChip(dt);
   const p = player.physics;
   const kmh = Math.max(0, Math.round(Math.abs(p.vLong) * 3.6));
   setText(dom.speed, 'speed', String(kmh));
@@ -1129,7 +1204,10 @@ function livePlayerRank() {
 // Minimap (HUD)
 // ---------------------------------------------------------------------------
 const miniCtx = dom.minimap.getContext('2d');
-const MINI = { size: 440, radius: 210, scale: 0.6 };
+const MINI = { size: 300, radius: 142, scale: 0.42 };
+dom.minimap.width = MINI.size;
+dom.minimap.height = MINI.size;
+let miniAcc = 0;
 function drawMinimap() {
   const ctx = miniCtx, S = MINI.size, cx = S / 2, cy = S / 2, R = MINI.radius, sc = MINI.scale;
   const p = player.physics;
@@ -1141,11 +1219,12 @@ function drawMinimap() {
   ctx.clip();
 
   // backdrop
-  const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, R);
-  g.addColorStop(0, 'rgba(22,36,60,0.96)');
-  g.addColorStop(1, 'rgba(7,14,28,0.96)');
-  ctx.fillStyle = g;
+  ctx.fillStyle = 'rgba(11, 21, 40, 0.96)';
   ctx.fillRect(0, 0, S, S);
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 0.82, 0, TAU);
+  ctx.fillStyle = 'rgba(26, 42, 70, 0.45)';
+  ctx.fill();
 
   ctx.translate(cx, cy);
   ctx.scale(sc, sc);
@@ -1177,7 +1256,7 @@ function drawMinimap() {
     const closeEnough = Math.hypot(def.closed ? 0 : 0, 0) === 0;
     ctx.beginPath();
     const n = r.count;
-    for (let i = 0; i <= n; i += 2) {
+    for (let i = 0; i <= n; i += 3) {
       const idx = i % n;
       const pt = r.points[idx];
       if (i === 0) ctx.moveTo(pt.x, pt.z); else ctx.lineTo(pt.x, pt.z);
@@ -1223,19 +1302,16 @@ function drawMinimap() {
       continue;
     }
     if (race && race.ev.id === ev.id) continue;
-    const rad = 15 / sc;
+    const rad = 13 / sc;
     ctx.beginPath();
     ctx.arc(info.x, info.z, rad, 0, TAU);
     ctx.fillStyle = ev.accent;
-    ctx.shadowColor = ev.accent;
-    ctx.shadowBlur = 12;
     ctx.fill();
-    ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(8,12,22,0.9)';
-    ctx.lineWidth = 3 / sc;
+    ctx.lineWidth = 2.5 / sc;
     ctx.stroke();
     ctx.fillStyle = '#0a1020';
-    ctx.font = `800 ${18 / sc * 1.3}px Manrope, sans-serif`;
+    ctx.font = `800 ${13 / sc}px Manrope, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const letter = ev.type === 'hillclimb' ? '▲' : ev.type === 'speed' ? '»' : ev.type === 'drift' ? '◇' : ev.type === 'circuit' ? '○' : '➤';
     ctx.fillText(letter, info.x, info.z + 1 / sc);
@@ -1255,6 +1331,19 @@ function drawMinimap() {
       ctx.stroke();
     }
   }
+  // ambient AI racers cruising the valley
+  if (ambientRacers && ambientRacers.visible) {
+    for (const a of ambientRacers.items) {
+      if (Math.hypot(a.x - p.x, a.z - p.z) > viewR) continue;
+      ctx.beginPath();
+      ctx.arc(a.x, a.z, 8 / sc, 0, TAU);
+      ctx.fillStyle = '#' + a.color.toString(16).padStart(6, '0');
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+      ctx.lineWidth = 1.6 / sc;
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 
   // player arrow (centered, rotated to heading)
@@ -1262,12 +1351,10 @@ function drawMinimap() {
   ctx.translate(cx, cy);
   ctx.rotate(Math.PI - p.yaw);
   ctx.beginPath();
-  ctx.moveTo(0, -17); ctx.lineTo(11, 12); ctx.lineTo(0, 6); ctx.lineTo(-11, 12); ctx.closePath();
+  ctx.moveTo(0, -14); ctx.lineTo(9, 10); ctx.lineTo(0, 5); ctx.lineTo(-9, 10); ctx.closePath();
   ctx.fillStyle = '#4ad9ff';
-  ctx.shadowColor = '#4ad9ff'; ctx.shadowBlur = 14;
   ctx.fill();
-  ctx.shadowBlur = 0;
-  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
   ctx.restore();
 
   // subtle inner ring
@@ -1406,7 +1493,15 @@ function sizeMapCanvas() {
   dom.mapCanvas.style.height = mapState.h + 'px';
 }
 
-const MAP_BOUNDS = { minX: -730, maxX: 790, minZ: -930, maxZ: 690 };
+const MAP_BOUNDS = { minX: -600, maxX: 700, minZ: -900, maxZ: 380 };
+const MAP_LABEL_OFFSETS = {
+  'lavender-circuit': [-84, 36],
+  'village-sprint': [66, 48],
+  'vineyard-rush': [14, 66],
+  'mont-ventoux': [74, -32],
+  'lavender-drift': [-76, -14],
+  'vallee-speed': [84, 6],
+};
 function mapTransform() {
   const W = mapState.w, H = mapState.h;
   const pad = 34;
@@ -1530,8 +1625,16 @@ function drawFullMap() {
     ctx.fillText(text, X(x), Z(z) + dy);
   };
   for (const r of REGION_NAMES) {
-    const dy = r.name === 'Festival de la Lumière' ? 30 : r.name === 'Château d’Aurore' ? -26 : r.name === 'Lumière-sur-Vallée' ? 24 : r.name === 'Lac des Reflets' ? 22 : 0;
-    label(r.name.toUpperCase(), r.x, r.z, 'rgba(255,255,255,0.5)', 10, 800, dy);
+    const at = {
+      'Festival de la Lumière': [0, 26],
+      'Plateau de Lavande': [-20, 0],
+      'Clos des Lumières': [24, -4],
+      'Lumière-sur-Vallée': [30, 6],
+      'Château d’Aurore': [-6, -20],
+      'Lac des Reflets': [4, 22],
+      'Mont Ventoux': [0, -28],
+    }[r.name] || [0, 0];
+    label(r.name.toUpperCase(), r.x + at[0] / sc, r.z + at[1] / sc, 'rgba(255,255,255,0.34)', 9.5, 800, 0);
   }
 
   // event pins
@@ -1541,31 +1644,43 @@ function drawFullMap() {
     const px = X(info.x), pz = Z(info.z);
     mapState.pins.push({ id: ev.id, x: px, y: pz });
     const selected = mapState.selected === ev.id;
+    const offs = MAP_LABEL_OFFSETS[ev.id] || [0, 32];
+    const lx = clamp(px + offs[0], 72, W - 72);
+    const ly = clamp(pz + offs[1], 20, H - 20);
+    // leader line
+    ctx.beginPath(); ctx.moveTo(px, pz); ctx.lineTo(lx, ly);
+    ctx.strokeStyle = selected ? ev.accent : 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = selected ? 1.6 : 1;
+    ctx.stroke();
     if (selected) {
-      ctx.beginPath(); ctx.arc(px, pz, 23, 0, TAU);
-      ctx.strokeStyle = ev.accent; ctx.lineWidth = 2; ctx.globalAlpha = 0.7; ctx.stroke(); ctx.globalAlpha = 1;
+      ctx.beginPath(); ctx.arc(px, pz, 22, 0, TAU);
+      ctx.strokeStyle = ev.accent; ctx.lineWidth = 2; ctx.globalAlpha = 0.75; ctx.stroke(); ctx.globalAlpha = 1;
     }
-    ctx.beginPath(); ctx.arc(px, pz, selected ? 16 : 13, 0, TAU);
+    ctx.beginPath(); ctx.arc(px, pz, selected ? 15 : 12, 0, TAU);
     ctx.fillStyle = ev.accent;
-    ctx.shadowColor = ev.accent; ctx.shadowBlur = selected ? 20 : 10;
+    if (selected) { ctx.shadowColor = ev.accent; ctx.shadowBlur = 18; }
     ctx.fill(); ctx.shadowBlur = 0;
     ctx.strokeStyle = '#0a1020'; ctx.lineWidth = 2.5; ctx.stroke();
     ctx.fillStyle = '#0a1020';
-    ctx.font = '800 13px Manrope, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '800 12.5px Manrope, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
     const letter = ev.type === 'hillclimb' ? '▲' : ev.type === 'speed' ? '»' : ev.type === 'drift' ? '◇' : ev.type === 'circuit' ? '○' : '➤';
     ctx.fillText(letter, px, pz + 1);
-    // label
-    const tw = ctx.measureText(ev.name).width;
-    ctx.font = `800 ${selected ? 12 : 11}px Manrope, sans-serif`;
+  }
+  // event labels (drawn after all pins so they stay legible)
+  for (const ev of EVENTS) {
+    const info = world.eventStartInfo[ev.id];
+    const px = X(info.x), pz = Z(info.z);
+    const selected = mapState.selected === ev.id;
+    const offs = MAP_LABEL_OFFSETS[ev.id] || [0, 32];
+    const lx = clamp(px + offs[0], 72, W - 72);
+    const ly = clamp(pz + offs[1], 20, H - 20);
+    ctx.font = `800 ${selected ? 10.5 : 9.5}px Manrope, sans-serif`;
     const lw = ctx.measureText(ev.name.toUpperCase()).width + 14;
-    let ly = pz + 31;
-    if (ly > H - 26) ly = pz - 31;
-    ctx.fillStyle = selected ? 'rgba(8,14,28,0.92)' : 'rgba(8,14,28,0.7)';
-    ctx.beginPath(); ctx.roundRect(px - lw / 2, ly - 10, lw, 20, 6); ctx.fill();
-    ctx.strokeStyle = selected ? ev.accent : 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1.2; ctx.stroke();
-    ctx.fillStyle = selected ? '#fff' : 'rgba(255,255,255,0.82)';
-    ctx.fillText(ev.name.toUpperCase(), px, ly + 0.5);
-    void tw;
+    ctx.fillStyle = selected ? 'rgba(8,14,28,0.95)' : 'rgba(8,14,28,0.82)';
+    ctx.beginPath(); ctx.roundRect(lx - lw / 2, ly - 9.5, lw, 19, 6); ctx.fill();
+    ctx.strokeStyle = selected ? ev.accent : 'rgba(255,255,255,0.16)'; ctx.lineWidth = selected ? 1.4 : 1; ctx.stroke();
+    ctx.fillStyle = selected ? '#fff' : 'rgba(255,255,255,0.84)';
+    ctx.fillText(ev.name.toUpperCase(), lx, ly + 0.5);
   }
 
   // player marker
@@ -1580,11 +1695,6 @@ function drawFullMap() {
     ctx.fillStyle = '#ffffff'; ctx.shadowColor = '#4ad9ff'; ctx.shadowBlur = 14; ctx.fill(); ctx.shadowBlur = 0;
     ctx.strokeStyle = '#0a1020'; ctx.lineWidth = 2; ctx.stroke();
     ctx.restore();
-    ctx.font = '800 10px Manrope, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillStyle = '#9fe4ff';
-    ctx.strokeStyle = 'rgba(6,11,20,0.85)'; ctx.lineWidth = 3;
-    const ty = pz - 20;
-    ctx.strokeText('YOU', px, ty); ctx.fillText('YOU', px, ty);
   }
 }
 
@@ -1773,15 +1883,23 @@ function onResize() {
 // Main update + render loop
 // ---------------------------------------------------------------------------
 let lastFrame = performance.now();
-let accumulator = 0; // unused (substeps handled per frame)
 let mapRedrawAcc = 0;
-let menuSampleShown = false;
+const perf = { frames: 0, time: 0, low: false, lower: false };
 
 function updateFrame(dt) {
   const t = game.time;
   game.time += dt;
   // world ambience
   world.update(dt, t, activeCamera, _tmpV.set(player.physics.x, terrainHeight(player.physics.x, player.physics.z) + 0.8, player.physics.z));
+  // automatic weather + ambient AI racers
+  weather.update(game.paused ? 0 : dt, activeCamera);
+  audio.setRain(weather.rain, game.mode !== 'menu' && game.mode !== 'loading');
+  player.lightBoost = weather.headlights;
+  if (ambientRacers) {
+    const freeRoam = game.mode === 'free';
+    ambientRacers.setVisible(freeRoam);
+    if (freeRoam && !game.paused) ambientRacers.update(dt, t, player.physics, weather.headlights);
+  }
 
   // event marker animation
   let mi = 0;
@@ -1938,24 +2056,56 @@ function updateAudio() {
 function frame(now) {
   requestAnimationFrame(frame);
   if (!game.ready) return;
-  let dt = (now - lastFrame) / 1000;
+  let rawDt = (now - lastFrame) / 1000;
   lastFrame = now;
-  if (!(dt > 0)) dt = 1 / 60;
-  dt = Math.min(dt, 0.05);
+  if (!(rawDt > 0)) rawDt = 1 / 60;
+  let dt = Math.min(rawDt, 0.05);
 
   updateFrame(dt);
-  updateHud(dt);
+  if (game.mode !== 'menu' && game.mode !== 'loading') {
+    updateHud(dt);
+    miniAcc += dt;
+    if (miniAcc >= 0.09) { miniAcc = 0; drawMinimap(); }
+  }
   updateAudio();
-  drawMinimap();
 
   if (mapState.open) {
     mapRedrawAcc += dt;
-    if (mapRedrawAcc > 0.2) { mapRedrawAcc = 0; drawFullMap(); }
+    if (mapRedrawAcc > 0.45) {
+      mapRedrawAcc = 0;
+      const p = player.physics;
+      const moved = !mapState.lastPx || Math.hypot(p.x - mapState.lastPx, p.z - mapState.lastPz) > 1.5;
+      if (moved) { mapState.lastPx = p.x; mapState.lastPz = p.z; drawFullMap(); }
+    }
   }
 
-  if (composer) composer.render();
-  else if (activeCamera) rendererRef && rendererRef.render(scene, activeCamera);
+  // Adaptive quality for software rasterisers: if the frame rate is very low,
+  // trade resolution and shadow detail for responsiveness.
+  if (softwareRenderer && game.mode !== 'menu') {
+    perf.frames++; perf.time += rawDt;
+    if (perf.frames >= 8) {
+      const fps = perf.frames / Math.max(0.001, perf.time);
+      perf.frames = 0; perf.time = 0;
+      if (fps < 24 && !perf.low) {
+        perf.low = true;
+        rendererRef.setPixelRatio(0.68);
+        rendererRef.setSize(window.innerWidth, window.innerHeight);
+        rendererRef.shadowMap.enabled = false;
+        if (world.sun) world.sun.castShadow = false;
+      } else if (fps < 10 && !perf.lower) {
+        perf.lower = true;
+        rendererRef.setPixelRatio(0.5);
+        rendererRef.setSize(window.innerWidth, window.innerHeight);
+      }
+    }
+  }
+
+  // The full HDR bloom composer runs on GPU hardware; software rasterisers
+  // (SwiftShader / llvmpipe) use the direct ACES tone-mapped pipeline instead.
+  if (composer && !softwareRenderer && activeCamera && scene) composer.render();
+  else if (activeCamera && scene) rendererRef.render(scene, activeCamera);
 }
+let softwareRenderer = false;
 let rendererRef = null;
 
 function startLoops(renderer, scn, camera) {
@@ -1968,7 +2118,8 @@ function startLoops(renderer, scn, camera) {
   requestAnimationFrame(frame);
 
   // First render immediately so the menu shot is warm
-  composer.render();
+  if (softwareRenderer) renderer.render(scn, camera);
+  else composer.render();
 }
 
 // Kick everything off

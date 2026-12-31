@@ -43,10 +43,13 @@ export class Vehicle {
       // tiny steering camber
       if (w.front) w.pivot.rotation.z = -p.bodyRoll * 0.4;
     }
-    // lights
+    // lights — warmed by the weather (rain / overcast turn the lamps up)
     const m = this.model.mats;
+    const boost = this.lightBoost ?? 0;
     const braking = p.brake > 0.08 && p.vLong > 0.3;
-    m.tailMat.emissiveIntensity = braking ? 9.0 : 2.8;
+    m.headMat.emissiveIntensity = 5.2 + boost * 3.8;
+    m.drlMat.emissiveIntensity = 6.5 + boost * 2.0;
+    m.tailMat.emissiveIntensity = braking ? 9.0 + boost * 2 : 2.8 + boost * 1.4;
     m.reverseMat.emissiveIntensity = p.vLong < -0.25 ? 4.0 : 0.15;
   }
 
