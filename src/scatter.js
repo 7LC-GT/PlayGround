@@ -179,15 +179,33 @@ export function buildScatter(world) {
     s.set(it.s, it.s * (it.yScale || 1), it.s);
     m.compose(v, q, s);
   };
+  const makeScatterMesh = (geo, mat, items, matrix, colors) => {
+    const mesh = instanced(geo, mat, items, matrix, colors);
+    // Instanced meshes stay in the scene. Per-camera distance updates below
+    // reduce the instance buffer prefix instead of removing or duplicating content.
+    mesh.frustumCulled = false;
+    mesh.visibleRadius = 235;
+    mesh.userData.scatterItems = items;
+    mesh.userData.scatterMatrix = matrix;
+    mesh.userData.scatterColors = colors;
+    mesh.count = items.length;
+    mesh.userData.allCount = items.length;
+    world.scatterMeshes.push(mesh);
+    return mesh;
+  };
+
+  world.scatterMeshes = [];
+
   // Cypress
-  world.scene.add(instanced(cypFoliage, foliageMat, cypress, treeMatrix, (it) => new THREE.Color(cypColors[Math.floor(rng() * cypColors.length)])));
-  world.scene.add(instanced(cypTrunk, trunkMat, cypress, (it, v, s, e, m, q) => treeMatrix(it, v, s, e, m, q, -0.05), null));
+  world.scene.add(makeScatterMesh(cypFoliage, foliageMat, cypress, treeMatrix, (it) => new THREE.Color(cypColors[Math.floor(rng() * cypColors.length)])));
+  world.scene.add(makeScatterMesh(cypTrunk, trunkMat, cypress, (it, v, s, e, m, q) => treeMatrix(it, v, s, e, m, q, -0.05), null));
   // Broadleaf
-  world.scene.add(instanced(broadCrown, foliageMat, broad, treeMatrix, (it) => new THREE.Color(it.palette[Math.floor(rng() * it.palette.length)])));
-  world.scene.add(instanced(broadTrunk, trunkMat, broad, (it, v, s, e, m, q) => treeMatrix(it, v, s, e, m, q, -0.05), null));
+  world.scene.add(makeScatterMesh(broadCrown, foliageMat, broad, treeMatrix, (it) => new THREE.Color(it.palette[Math.floor(rng() * it.palette.length)])));
+  world.scene.add(makeScatterMesh(broadTrunk, trunkMat, broad, (it, v, s, e, m, q) => treeMatrix(it, v, s, e, m, q, -0.05), null));
   // Shrubs (no shadows for perf)
-  const shrubsMesh = instanced(shrubGeo, shrubMat, shrubs, treeMatrix, (it) => new THREE.Color(shrubColors[Math.floor(rng() * shrubColors.length)]));
+  const shrubsMesh = makeScatterMesh(shrubGeo, shrubMat, shrubs, treeMatrix, (it) => new THREE.Color(shrubColors[Math.floor(rng() * shrubColors.length)]));
   shrubsMesh.castShadow = false;
+  shrubsMesh.visibleRadius = 150;
   world.scene.add(shrubsMesh);
 
   world.treeCount = cypress.length + broad.length;

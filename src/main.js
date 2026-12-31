@@ -206,6 +206,7 @@ async function boot() {
     await nextFrame();
 
     world = new World(scene, renderer);
+    world.quality = initialQuality;
     game.eventData = prepareEvents(world);
 
     // Automatic dynamic weather (golden hour → breeze → overcast → rain → mist)
@@ -1911,6 +1912,7 @@ function bindUI(renderer, camera) {
     if (settings.quality !== 'low' && settings.quality !== 'medium' && settings.quality !== 'high' && settings.quality !== 'ultra') {
       settings.quality = 'medium';
     }
+    if (world) world.quality = settings.quality;
     const hdrAllowed = settings.hdr && !softwareRenderer && settings.quality !== 'low';
     if (bloomPass) bloomPass.enabled = hdrAllowed;
     if (composer) composer.enabled = hdrAllowed;

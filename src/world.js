@@ -707,6 +707,17 @@ export class World {
       this.sun.position.copy(focus).addScaledVector(this.sunDir, 260);
       this.sun.target.position.copy(focus);
       this.sun.target.updateMatrixWorld();
+
+      // Tighter, player-following shadow bounds avoid expensive shadow coverage
+      // of the entire valley while keeping visible road and vehicle shadows crisp.
+      const span = this.quality === 'high' || this.quality === 'ultra' ? 38 : 30;
+      this.sun.shadow.camera.left = -span;
+      this.sun.shadow.camera.right = span;
+      this.sun.shadow.camera.top = span;
+      this.sun.shadow.camera.bottom = -span;
+      this.sun.shadow.camera.near = 80;
+      this.sun.shadow.camera.far = 470;
+      this.sun.shadow.camera.updateProjectionMatrix();
     }
   }
 }
