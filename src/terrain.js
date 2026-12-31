@@ -1,233 +1,117 @@
-import * as THREE from 'three';
+import { FIELDS, PATCHES, WORLD } from './config.js';
+import { clamp, lerp, smoothstep, fbm, valueNoise } from './utils.js';
 
-export const HALF_WORLD = 2000;
-export const WORLD_SIZE = 4000;
-export const SUN_DIR = new THREE.Vector3(-0.68, 0.225, 0.56).normalize();
-export const FESTIVAL_CENTER = { x: 22, z: 548 };
+// Natural, un-flattened valley floor and mountain slopes.
+export function naturalHeight(x, z) {
+  // Gentle Provençal rolling hills
+  let h = 4.2 * Math.sin(x * 0.0041 + 1.3) * Math.cos(z * 0.0037 - 0.5)
+        + 2.8 * Math.sin((x + z) * 0.0029 + 0.7)
+        + (fbm(x * 0.0042 + 11.3, z * 0.0042 + 4.7, 4) - 0.5) * 11;
 
-export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-export const lerp = (a, b, t) => a + (b - a) * t;
-export const smoothstep = (a, b, x) => {
-  const t = clamp((x - a) / (b - a), 0, 1);
-  return t * t * (3 - 2 * t);
+  // Mont Ventoux massif to the north
+  const n = smoothstep(300, 1180, -z);
+  h += Math.pow(n, 1.65) * 108 + n * 28 * (fbm(x * 0.0026 + 3.1, z * 0.0026 + 8.2, 4) - 0.25);
+  // Southern hills
+  const s = smoothstep(560, 1250, z);
+  h += s * s * 74 + s * 16 * fbm(x * 0.003 + 2, z * 0.003, 3);
+  // East / west ridges frame the valley
+  const w = smoothstep(690, 1280, Math.abs(x));
+  h += w * w * 64 + w * 18 * fbm(x * 0.003 + 7, z * 0.003 + 3, 3);
+  // Raise the far north-western shoulder around the château
+  h += smoothstep(-140, -520, z) * smoothstep(-120, -420, x) * -4;
+  return h + 1.0;
+}
+
+FIELDS.forEach((f) => { f.base = naturalHeight(f.x, f.z); });
+
+export function fieldLocal(f, x, z) {
+  const dx = x - f.x, dz = z - f.z;
+  const c = Math.cos(f.rot), s = Math.sin(f.rot);
+  return { u: dx * c + dz * s, v: -dx * s + dz * c };
+}
+
+function flatPad(h, x, z, cx, cz, radius, blend, target) {
+  const d = Math.hypot(x - cx, z - cz);
+  const w = 1 - smoothstep(radius, radius + blend, d);
+  return lerp(h, target, w);
+}
+
+const padTargets = {
+  hub: 0.6,
+  village: naturalHeight(WORLD.village.x, WORLD.village.z - 8),
+  chateau: naturalHeight(WORLD.chateau.x - 10, WORLD.chateau.z + 6),
+  lake: -4.2,
 };
 
-// ---------------------------------------------------------------------------
-// Noise
-// ---------------------------------------------------------------------------
-export function hash2(x, y) {
-  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-  return s - Math.floor(s);
-}
-export function noise2(x, y) {
-  const ix = Math.floor(x), iy = Math.floor(y);
-  const fx = x - ix, fy = y - iy;
-  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
-  const a = hash2(ix, iy), b = hash2(ix + 1, iy), c = hash2(ix, iy + 1), d = hash2(ix + 1, iy + 1);
-  return lerp(lerp(a, b, ux), lerp(c, d, ux), uy);
-}
-export function fbm(x, y, oct = 4) {
-  let v = 0, a = 0.5, f = 1, n = 0;
-  for (let i = 0; i < oct; i++) {
-    v += a * noise2(x * f, y * f);
-    n += a; a *= 0.5; f *= 2.03;
-  }
-  return v / n;
-}
-export function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
+export function terrainHeight(x, z) {
+  let h = naturalHeight(x, z);
 
-// ---------------------------------------------------------------------------
-// Terrain height field
-// ---------------------------------------------------------------------------
-const PEAKS = [
-  { x: 900, z: -1250, h: 95, r: 270 },
-  { x: 1540, z: -1480, h: 310, r: 520 },
-  { x: 1820, z: -820, h: 235, r: 430 },
-  { x: 1180, z: -1820, h: 270, r: 560 },
-  { x: 420, z: -1500, h: 155, r: 380 },
-  { x: -180, z: -1730, h: 85, r: 430 },
-  { x: 1730, z: -260, h: 80, r: 310 },
-  { x: -1180, z: 960, h: 46, r: 330 },
-];
+  // Flatten festival bowl, village square and château terrace
+  h = flatPad(h, x, z, WORLD.hub.x, WORLD.hub.z, 150, 110, padTargets.hub);
+  h = flatPad(h, x, z, WORLD.village.x, WORLD.village.z, WORLD.village.radius * 0.72, 85, padTargets.village);
+  h = flatPad(h, x, z, WORLD.chateau.x, WORLD.chateau.z, 46, 55, padTargets.chateau);
 
-export function heightAt(x, z) {
-  let h = 2.4 + fbm(x * 0.0021 + 11.3, z * 0.0021 + 4.7, 4) * 4.2 + fbm(x * 0.009 + 3.1, z * 0.009 + 9.2, 2) * 0.7;
-
-  // Foothills around the Alps
-  const ad = Math.sqrt(((x - 1130) / 980) ** 2 + ((z + 1000) / 820) ** 2);
-  const af = 1 - smoothstep(0.35, 1.3, ad);
-  h += af * (10 + fbm(x * 0.004 + 21, z * 0.004 + 17, 3) * 18);
-
-  // Mountain peaks
-  for (const p of PEAKS) {
-    const dx = x - p.x, dz = z - p.z;
-    const d2 = (dx * dx + dz * dz) / (p.r * p.r);
-    if (d2 < 9) {
-      const ridge = 0.78 + 0.30 * fbm(x * 0.005 + p.x * 0.01, z * 0.005 + p.z * 0.01, 3);
-      h += p.h * Math.exp(-d2 * 1.6) * ridge;
+  // Flatten crop fields with a soft margin
+  for (const f of FIELDS) {
+    const { u, v } = fieldLocal(f, x, z);
+    const du = Math.abs(u) - f.w / 2, dv = Math.abs(v) - f.d / 2;
+    const edge = Math.max(du, dv);
+    if (edge < 26) {
+      const w = 1 - smoothstep(0, 26, edge);
+      const tilt = u * 0.008 * Math.sin(f.rot) + v * 0.004 * Math.sin(f.rot + 1.2);
+      h = lerp(h, f.base + 0.25 + tilt, w);
     }
   }
 
-  // Mediterranean coast: south-east corner dips below sea level
-  const coastMask = smoothstep(430, 780, x);
-  if (coastMask > 0) {
-    const coastStart = 1215 + Math.sin(x * 0.0017 + 1.2) * 55 + Math.sin(x * 0.0061) * 12;
-    const t = smoothstep(coastStart, coastStart + 150, z) * coastMask;
-    h = h * (1 - t) - 15 * t;
+  // Lake basin
+  const ld = Math.hypot(x - WORLD.lake.x, z - WORLD.lake.z);
+  if (ld < WORLD.lake.radius + 42) {
+    const w = 1 - smoothstep(WORLD.lake.radius - 8, WORLD.lake.radius + 38, ld);
+    h = lerp(h, -4.2 + smoothstep(WORLD.lake.radius - 18, WORLD.lake.radius + 24, ld) * 2.2, w);
   }
-  // Eastern sea edge
-  const eastT = smoothstep(1760, 1980, x) * smoothstep(180, 520, z);
-  h = h * (1 - eastT) - 10 * eastT;
   return h;
 }
 
-// ---------------------------------------------------------------------------
-// Regions
-// ---------------------------------------------------------------------------
-export const REGIONS = {
-  provence: { id: 'provence', name: 'PROVENCE', sub: 'Lavande & Soleil', accent: '#b79bff' },
-  alpes: { id: 'alpes', name: 'ALPES', sub: 'Cols & Sommets', accent: '#9ed7ff' },
-  cote: { id: 'cote', name: "CÔTE D'AZUR", sub: 'Bleu Azur', accent: '#5fe0e6' },
-  paris: { id: 'paris', name: 'PARIS', sub: 'Lumières & Grands Boulevards', accent: '#ffd27a' },
-  loire: { id: 'loire', name: 'VAL DE LOIRE', sub: 'Châteaux & Vignobles', accent: '#ffb36b' },
-};
-export function regionAt(x, z) {
-  if (x > 560 && z > 800) return REGIONS.cote;
-  if (x > 470 && z < -380) return REGIONS.alpes;
-  if (x < -450 && z < -560) return REGIONS.paris;
-  if (x < -360) return REGIONS.loire;
-  return REGIONS.provence;
+export function terrainNormal(x, z, eps = 1.2) {
+  const hx = terrainHeight(x + eps, z) - terrainHeight(x - eps, z);
+  const hz = terrainHeight(x, z + eps) - terrainHeight(x, z - eps);
+  const nx = -hx, ny = 2 * eps, nz = -hz;
+  const l = Math.hypot(nx, ny, nz);
+  return { x: nx / l, y: ny / l, z: nz / l };
 }
 
-// ---------------------------------------------------------------------------
-// Road network
-// ---------------------------------------------------------------------------
-export const ROAD_POINTS = {
-  main: [
-    [120, 560], [-90, 650], [-350, 630], [-650, 520], [-900, 340],
-    [-1130, 20], [-1280, -360], [-1120, -720], [-820, -890], [-420, -960],
-    [40, -860], [420, -720], [720, -620], [980, -430], [1180, -80],
-    [1220, 320], [1120, 650], [900, 900], [560, 1000], [470, 790], [320, 620],
-  ],
-  alps: [
-    [720, -620], [770, -800], [880, -960], [1000, -1080], [1120, -1190],
-    [1280, -1260], [1430, -1220], [1520, -1100], [1540, -940], [1460, -780],
-    [1340, -660], [1210, -560], [1060, -490], [980, -430],
-  ],
-  coast: [
-    [1220, 320], [1350, 470], [1460, 680], [1500, 880], [1420, 1040],
-    [1260, 1130], [1080, 1140], [950, 1060], [900, 900],
-  ],
-};
-
-const ROAD_WIDTH = 9.8;
-const GRID_N = 340;
-const GRID_CELL = WORLD_SIZE / GRID_N;
-
-function makeRoad(id, pts, closed, yOff) {
-  const vecs = pts.map(([x, z]) => new THREE.Vector3(x, 0, z));
-  const curve = new THREE.CatmullRomCurve3(vecs, closed, 'centripetal', 0.5);
-  curve.arcLengthDivisions = closed ? 2400 : 1000;
-  const length = curve.getLength();
-  const n = Math.max(24, Math.ceil(length / 3.2));
-  const samples = [];
-  for (let i = 0; i < n; i++) {
-    const u = i / n;
-    const p = curve.getPointAt(u);
-    const t = curve.getTangentAt(u);
-    samples.push({ u, x: p.x, z: p.z, y: heightAt(p.x, p.z), tx: t.x, tz: t.z, lx: t.z, lz: -t.x });
-  }
-  return { id, curve, closed, length, samples, n, width: ROAD_WIDTH, yOff, uStart: 0, uEnd: 1 };
-}
-
-export function sampleRoad(road, u, lateral = 0) {
-  let uu = u;
-  if (road.closed) uu = ((u % 1) + 1) % 1;
-  else uu = clamp(u, 0, 1);
-  const p = road.curve.getPointAt(uu);
-  const t = road.curve.getTangentAt(uu);
-  if (!road.closed && (u < 0 || u > 1)) {
-    const over = (u < 0 ? u : u - 1) * road.length;
-    p.x += t.x * over; p.z += t.z * over;
-  }
-  const lx = t.z, lz = -t.x;
-  const x = p.x + lx * lateral, z = p.z + lz * lateral;
-  return { x, z, y: heightAt(x, z), tx: t.x, tz: t.z, yaw: Math.atan2(t.x, t.z) };
-}
-
-export function nearestU(road, x, z) {
-  let best = 0, bd = Infinity;
-  const n = 900;
-  for (let i = 0; i < n; i++) {
-    const u = road.closed ? i / n : i / (n - 1);
-    const p = road.curve.getPointAt(u);
-    const d = (p.x - x) ** 2 + (p.z - z) ** 2;
-    if (d < bd) { bd = d; best = u; }
-  }
-  return best;
-}
-
-export function buildRoadNetwork() {
-  const main = makeRoad('main', ROAD_POINTS.main, true, 0.1);
-  const alps = makeRoad('alps', ROAD_POINTS.alps, false, 0.108);
-  const coast = makeRoad('coast', ROAD_POINTS.coast, false, 0.116);
-  const roads = { main, alps, coast, list: [main, alps, coast] };
-
-  // Flatten road samples into a lookup list
-  const samples = [];
-  for (const road of roads.list) {
-    for (const s of road.samples) samples.push({ ...s, road });
-  }
-  const grid = new Int32Array(GRID_N * GRID_N).fill(-1);
-  const gdist = new Float32Array(GRID_N * GRID_N).fill(1e9);
-  const R = 2; // stamp radius in cells (~23.5m)
-
-  for (let si = 0; si < samples.length; si++) {
-    const s = samples[si];
-    const cx = Math.floor((s.x + HALF_WORLD) / GRID_CELL);
-    const cz = Math.floor((s.z + HALF_WORLD) / GRID_CELL);
-    for (let ox = -R; ox <= R; ox++) {
-      for (let oz = -R; oz <= R; oz++) {
-        const gx = cx + ox, gz = cz + oz;
-        if (gx < 0 || gz < 0 || gx >= GRID_N || gz >= GRID_N) continue;
-        const wx = -HALF_WORLD + (gx + 0.5) * GRID_CELL;
-        const wz = -HALF_WORLD + (gz + 0.5) * GRID_CELL;
-        const d2 = (wx - s.x) ** 2 + (wz - s.z) ** 2;
-        const idx = gx + gz * GRID_N;
-        if (d2 < gdist[idx]) { gdist[idx] = d2; grid[idx] = si; }
-      }
+// Surface type used by physics + tyre effects.
+export function surfaceAt(x, z) {
+  const ld = Math.hypot(x - WORLD.lake.x, z - WORLD.lake.z);
+  if (ld < WORLD.lake.radius - 2) return { type: 'water', grip: 0.55, drag: 2.8, rough: 1.4 };
+  for (const f of FIELDS) {
+    const { u, v } = fieldLocal(f, x, z);
+    if (Math.abs(u) <= f.w / 2 + 2 && Math.abs(v) <= f.d / 2 + 2) {
+      if (f.type === 'lavender') return { type: 'lavender', grip: 0.78, drag: 0.9, rough: 1.0 };
+      if (f.type === 'vineyard') return { type: 'vineyard', grip: 0.72, drag: 1.2, rough: 1.4 };
+      return { type: 'field', grip: 0.7, drag: 1.1, rough: 1.2 };
     }
   }
+  // Dry grass / scrub off-road
+  return { type: 'grass', grip: 0.68, drag: 1.35, rough: 0.9 };
+}
 
-  function nearestRoad(x, z) {
-    const gx = Math.floor((x + HALF_WORLD) / GRID_CELL);
-    const gz = Math.floor((z + HALF_WORLD) / GRID_CELL);
-    if (gx < 0 || gz < 0 || gx >= GRID_N || gz >= GRID_N) return null;
-    const si = grid[gx + gz * GRID_N];
-    if (si < 0) return null;
-    const s = samples[si];
-    return { sample: s, dist: Math.hypot(x - s.x, z - s.z) };
+export function regionAt(x, z) {
+  for (const r of WORLD_REGIONS) {
+    if (Math.hypot(x - r.x, z - r.z) < r.r) return r.name;
   }
-  function roadDistance(x, z) {
-    const nr = nearestRoad(x, z);
-    return nr ? nr.dist : 999;
-  }
+  return 'Vallée de Lumière';
+}
 
-  roads.samples = samples;
-  roads.nearestRoad = nearestRoad;
-  roads.roadDistance = roadDistance;
-  roads.grid = grid;
-  // Anchor u values for control points
-  roads.mainAnchor = (idx) => nearestU(main, ROAD_POINTS.main[idx][0], ROAD_POINTS.main[idx][1]);
-  roads.alpsAnchor = (idx) => nearestU(alps, ROAD_POINTS.alps[idx][0], ROAD_POINTS.alps[idx][1]);
-  roads.coastAnchor = (idx) => nearestU(coast, ROAD_POINTS.coast[idx][0], ROAD_POINTS.coast[idx][1]);
-  return roads;
+// Imported lazily to avoid circular init problems with terrain heights above.
+import { REGION_NAMES as WORLD_REGIONS } from './config.js';
+
+export function patchAt(x, z) {
+  for (const p of PATCHES) {
+    const dx = x - p.x, dz = z - p.z;
+    const c = Math.cos(p.rot), s = Math.sin(p.rot);
+    const u = dx * c + dz * s, v = -dx * s + dz * c;
+    if (Math.abs(u) < p.w / 2 && Math.abs(v) < p.d / 2) return p;
+  }
+  return null;
 }

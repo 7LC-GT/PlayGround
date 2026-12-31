@@ -1,918 +1,1975 @@
+// Driving Horizons: France — main runtime, game loop, UI and event systems.
+import '@fontsource/bebas-neue/400.css';
+import '@fontsource/manrope/400.css';
+import '@fontsource/manrope/600.css';
+import '@fontsource/manrope/700.css';
+import '@fontsource/manrope/800.css';
+import './styles.css';
+
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import {
-  buildRoadNetwork, heightAt, sampleRoad, nearestU, regionAt, REGIONS, clamp,
-  FESTIVAL_CENTER,
-} from './terrain.js';
-import { createWorld } from './world.js';
-import { PlayerCar, createTrafficCar } from './car.js';
+import { World } from './world.js';
+import { Vehicle } from './vehicle.js';
 import { GameAudio } from './audio.js';
-import { createMarker } from './festival.js';
-import { buildEvents, buildTraps, RaceSession } from './race.js';
-import { GameUI } from './ui.js';
-import { Input } from './input.js';
+import { EVENTS, WORLD, ROADS, REGION_NAMES, FIELDS, CAR_MODELS } from './config.js';
+import { prepareEvents, sampleRoute, samplePath, aiSpeedAt } from './events.js';
+import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
+import { clamp, lerp, damp, angleDiff, formatTime, formatShortTime, formatScore, TAU } from './utils.js';
 
 const $ = (id) => document.getElementById(id);
-const SAVE_KEY = 'driving-horizons-france-save-v2';
+const show = (el, on) => el && el.classList.toggle('hidden', !on);
+const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
 
-// ===========================================================================
-// Persistent festival profile
-// ===========================================================================
-function defaultProgress() {
-  return { credits: 12500, xp: 0, events: {}, traps: {}, music: true, sound: true };
-}
-function loadProgress() {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return defaultProgress();
-    const p = JSON.parse(raw);
-    return { ...defaultProgress(), ...p, events: p.events || {}, traps: p.traps || {} };
-  } catch {
-    return defaultProgress();
-  }
-}
-const progress = loadProgress();
-let saveTimer = 0;
-function saveProgress() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify(progress)); } catch {}
-  }, 120);
-}
+const EVENT_ICONS = {
+  circuit: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 4a8 8 0 1 0 8 8h-3a5 5 0 1 1-5-5V4Z" fill="currentColor"/></svg>',
+  sprint: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 12h12l-4-4 1.6-1.6L20 12l-6.4 5.6L12 16l4-4H4Z" fill="currentColor"/></svg>',
+  hill: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M3 19 10 6l4 7 2-3 5 9H3Z" fill="currentColor"/></svg>',
+  drift: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 17c0-6 4-9 9-9 2 0 3 .4 4 1.2V6l3 3.6-3 3.6V10c-1-.7-2.3-1-4-1-3.6 0-6 2.3-6 8H5Z" fill="currentColor"/></svg>',
+  speed: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 4a8 8 0 0 0-8 8h2.2a5.8 5.8 0 0 1 11.6 0H20a8 8 0 0 0-8-8Zm.7 5.3-3.8 5.1a1.2 1.2 0 1 0 1.9 1.4l4.4-4.6-2.5-1.9Z" fill="currentColor"/></svg>',
+};
+const SURFACE_LABELS = {
+  asphalt: 'ASPHALT', gravel: 'GRAVEL', grass: 'GRASS', lavender: 'LAVENDER',
+  vineyard: 'VINEYARD', field: 'CROP FIELD', water: 'WATER',
+};
+const RIVAL_DEFS = [
+  { name: 'Élodie Martin', color: 0xd93b3b, stripe: 0xf5f0e4, accent: 0x1c1c22 },
+  { name: 'Luc Moreau', color: 0xe6b23c, stripe: 0x1c1c22, accent: 0x1c1c22 },
+  { name: 'Camille Laurent', color: 0x2f8f6b, stripe: 0xf5f0e4, accent: 0x111111 },
+  { name: 'Théo Girard', color: 0x7a56c9, stripe: 0xf5f0e4, accent: 0x111111 },
+];
+const GEAR_LABELS = null;
 
-// ===========================================================================
-// Global game state
-// ===========================================================================
-let renderer, scene, camera, composer, bloomPass;
-let roads, world, car, audio, ui, input, race;
-let events = [], traps = [], markers = [], traffic = [];
-let mode = 'menu'; // menu | driving | racing | paused | map | results
-let mapReturnMode = null;
-let cameraMode = 0; // 0 chase, 1 bonnet
-let cameraSnap = true;
-let starting = false;
-let ready = false;
-let elapsed = 0;
-let lastFrame = performance.now();
-let interactTarget = null;
-let lastRegionId = null;
-let regionCooldown = 0;
-let trapCooldown = 0;
-let currentEvent = null;
-let pendingToasts = [];
-let drift = { active: false, score: 0, mult: 1, idle: 0 };
-let quality = { pixelRatio: 1, bloom: true };
-
-const camPos = new THREE.Vector3();
-const camLook = new THREE.Vector3();
-const focusTmp = new THREE.Vector3();
-const MENU_LABELS = {
-  lavender: 'LAVENDER SPRINT', loire: 'LOIRE DASH', paris: 'LUMIÈRES DE PARIS',
-  alps: 'ALPINE ASCENT', cote: "CÔTE D'AZUR", finale: 'GRANDES ALPES',
+// ---------------------------------------------------------------------------
+// DOM handles
+// ---------------------------------------------------------------------------
+const dom = {
+  loader: $('loader'), fatal: $('fatal'), hud: $('hud'), menu: $('menu'),
+  speed: $('speed-val'), gear: $('gear-val'), rpm: $('rpm-val'), rpmArc: $('rpm-arc'), rpmTicks: $('rpm-ticks'),
+  surface: $('surface-val'), region: $('region-name'), credits: $('credits-val'),
+  freePanel: $('free-panel'), racePanel: $('race-panel'), eventHud: $('event-hud'),
+  raceTag: $('race-tag'), raceName: $('race-name'), raceLap: $('race-lap'), raceTime: $('race-time'),
+  nextEvent: $('next-event'), neDist: $('ne-dist'), neIcon: $('ne-icon'), neName: $('ne-name'), neTag: $('ne-tag'), neArrow: $('ne-arrow'),
+  skillMult: $('skill-mult'), skillScore: $('skill-score'), skillSub: $('skill-sub'), skillChain: $('skill-chain'),
+  leaderboard: $('leaderboard'), targets: $('targets'),
+  minimap: $('minimap'), prompt: $('prompt'), promptEvent: $('prompt-event'), countdown: $('countdown'), toasts: $('toasts'),
+  audioBtn: $('audio-btn'), mapBtn: $('map-btn'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'),
+  mapOverlay: $('map-overlay'), mapClose: $('map-close'), eventList: $('event-list'), mapCanvas: $('map-canvas'),
+  eventDetail: $('event-detail'), mapWrap: document.querySelector('.map-canvas-wrap'),
+  pauseOverlay: $('pause-overlay'), resumeBtn: $('resume-btn'), restartBtn: $('restart-btn'), pauseMapBtn: $('pause-map-btn'), quitBtn: $('quit-event-btn'),
+  resultsOverlay: $('results-overlay'), resultsKicker: $('results-kicker'), resultsTitle: $('results-title'),
+  resultsMedal: $('results-medal'), resultsHeadline: $('results-headline'), resultStats: $('result-stats'), resultReward: $('result-reward'),
+  resultContinue: $('result-continue'), resultRetry: $('result-retry'), resultMap: $('result-map'),
+  touchLeft: $('touch-left'), touchRight: $('touch-right'), touchHandbrake: $('touch-handbrake'),
+  touchBrake: $('touch-brake'), touchThrottle: $('touch-throttle'),
 };
 
-// ===========================================================================
-// Boot
-// ===========================================================================
-boot().catch((err) => {
-  console.error(err);
-  showFatal(err);
-});
+// ---------------------------------------------------------------------------
+// Global game state
+// ---------------------------------------------------------------------------
+const audio = new GameAudio();
+const input = {
+  keys: new Set(),
+  touch: { left: false, right: false, throttle: false, brake: false, handbrake: false },
+};
+const game = {
+  mode: 'loading', // loading | menu | free | event | results
+  paused: false,
+  credits: 12500,
+  ready: false,
+  time: 0,
+  eventData: null,
+  nearestEvent: null,
+  regionName: '',
+};
+const skill = { active: false, chain: 0, base: 0, grace: 0, bankedAt: -10, lastBanked: 0, mult: 1 };
+let race = null;
+let world = null;
+let player = null;
+let scene = null;
+
+// Camera
+const cam = {
+  mode: 0,
+  yaw: 0,
+  pos: new THREE.Vector3(),
+  look: new THREE.Vector3(),
+  shake: 0,
+  orbit: 0.9,
+  fov: 58,
+  snap: true,
+};
+const camModes = [
+  { name: 'Chase', dist: 7.4, height: 2.75, ahead: 2.4, fov: 58, side: 0 },
+  { name: 'Close', dist: 5.3, height: 2.05, ahead: 1.8, fov: 64, side: 0 },
+  { name: 'Hood', dist: 0, height: 0, ahead: 0, fov: 72, side: 0 },
+];
+
+// ---------------------------------------------------------------------------
+// Small UI helpers
+// ---------------------------------------------------------------------------
+function setCountdown(text, go = false) {
+  const el = dom.countdown;
+  el.textContent = text;
+  el.classList.remove('hidden', 'go', 'pop');
+  if (go) el.classList.add('go');
+  void el.offsetWidth;
+  el.classList.add('pop');
+}
+function hideCountdown() { dom.countdown.classList.add('hidden'); dom.countdown.classList.remove('pop'); }
+
+function toast(title, sub = '', accent = '#ffd24a', dur = 2600) {
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.style.setProperty('--accent', accent);
+  el.innerHTML = `<i></i><div><b>${title}</b>${sub ? `<span>${sub}</span>` : ''}</div>`;
+  dom.toasts.appendChild(el);
+  while (dom.toasts.children.length > 4) dom.toasts.firstChild.remove();
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 380);
+  }, dur);
+}
+
+function unlockAudio() {
+  if (!audio.ready) audio.init();
+  audio.resume();
+}
+
+// ---------------------------------------------------------------------------
+// Loading
+// ---------------------------------------------------------------------------
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
 async function boot() {
-  const canvas = $('game-canvas');
-  if (!canvas) throw new Error('Canvas #game-canvas not found');
-
-  audio = new GameAudio();
-  input = new Input({ onAction: handleAction, touchRoot: $('touch-controls') });
-
-  ui = new GameUI({
-    roads: null, events: [], traps: [], progress,
-    callbacks: {
-      onStart: startGame,
-      onResume: resumeGame,
-      onRestartEvent: restartCurrentEvent,
-      onQuit: quitToMenu,
-      onOpenMap: openMap,
-      onCloseMap: closeMap,
-      onMapAction: handleMapAction,
-      onResultsContinue: resultsContinue,
-      onResultsRetry: resultsRetry,
-      onResultsMap: resultsMap,
-      onToggleMusic: toggleMusic,
-      onToggleSound: toggleSound,
-      onToggleAudio: toggleSound,
-      onClick: () => audio?.click(),
-      onHover: () => audio?.hover(),
-    },
-  });
-  ui.setBootText('Laying out the routes of France…');
-  await nextFrame();
-
-  // ---- Renderer ----
-  renderer = new THREE.WebGLRenderer({
-    canvas, antialias: false, powerPreference: 'high-performance', stencil: false, alpha: false,
-  });
-  initRendererSize();
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.06;
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.setClearColor(0x0b1220, 1);
-
-  scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.25, 9000);
-  camera.position.set(70, 25, 520);
-
-  // ---- Road network, events, markers data ----
-  roads = buildRoadNetwork();
-  events = buildEvents(roads);
-  traps = buildTraps(roads);
-  ui.roads = roads;
-  ui.events = events;
-  ui.traps = traps;
-
-  // ---- World ----
-  ui.setBootText('Sculpting the Alps and planting lavender fields…');
-  await nextFrame();
-  world = createWorld(scene, renderer, roads);
-
-  // Festival telemetry beacons
-  for (const ev of events) {
-    ev.marker = createMarker(scene, {
-      x: ev.markerPos.x, z: ev.markerPos.z, color: ev.color, type: ev.typeLabel,
-      label: MENU_LABELS[ev.id] || ev.name.toUpperCase(), height: 108, scale: 0.95,
-    });
-    markers.push(ev.marker);
-  }
-  for (const trap of traps) {
-    trap.marker = createMarker(scene, {
-      x: trap.markerPos.x, z: trap.markerPos.z, color: trap.color, type: 'SPEED TRAP',
-      label: trap.name.toUpperCase(), height: 68, scale: 0.72,
-    });
-    markers.push(trap.marker);
-  }
-
-  // ---- Hero car ----
-  ui.setBootText('Polishing the Ventoux GT and the HDR pipeline…');
-  await nextFrame();
-  car = new PlayerCar(scene, { paint: 0x0c46d6 });
-  car.driftChain = 0; car.driftMult = 1; car.slipAngle = 0;
-  initTraffic();
-  resetMenuPose();
-
-  race = new RaceSession(scene, roads, car, {
-    onStart: () => { cameraSnap = true; ui.setEventCardVisible(true); },
-    onCountdown: (label) => { ui.showCountdown(label, false); audio.countdown(false); },
-    onGo: () => { ui.showCountdown('GO!', true); audio.countdown(true); },
-    onCheckpoint: (info) => {
-      audio.checkpoint();
-      ui.showCheckpoint(`CHECKPOINT <i>·</i> <b>${String(info.index).padStart(2, '0')} / ${String(info.total).padStart(2, '0')}</b>`);
-    },
-    onFinish: handleFinish,
-  });
-
-  // ---- HDR post-processing pipeline (permanent) ----
   try {
-    const w = window.innerWidth, h = window.innerHeight;
-    const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: 4 });
-    composer = new EffectComposer(renderer, rt);
-    composer.setPixelRatio(quality.pixelRatio);
-    composer.setSize(w, h);
-    composer.addPass(new RenderPass(scene, camera));
-    bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.46, 0.62, 0.9);
-    composer.addPass(bloomPass);
-    composer.addPass(new OutputPass());
-  } catch (err) {
-    console.warn('HDR composer unavailable, using direct HDR output', err);
-    composer = null;
-  }
+    const progress = document.querySelector('#loader .loader-bar i');
+    if (progress) progress.style.width = '22%';
+    await nextFrame(); await nextFrame();
 
-  window.addEventListener('resize', onResize);
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && (mode === 'driving' || mode === 'racing')) pauseGame();
-  });
+    const canvas = $('game-canvas');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+    renderer.setPixelRatio(pixelRatio);
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.02;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
 
-  // First frame & reveal
-  ui.setBootText('Lights, camera, road trip.');
-  await nextFrame();
-  cameraSnap = true;
-  updateCamera(0.016, false);
-  focusTmp.set(car.x, heightAt(car.x, car.z) + 1.2, car.z);
-  world.update(0.016, 0, camera, focusTmp);
-  render();
-  ready = true;
-  document.body.classList.add('ready');
-  lastFrame = performance.now();
-  window.__DH__ = {
-    THREE, renderer, scene, camera, world, car, roads, events, userData: {},
-    get composer() { return composer; }, get bloomPass() { return bloomPass; },
-    get mode() { return mode; }, get race() { return race; }, get quality() { return quality; },
-    renderDirect() { renderer.setRenderTarget(null); renderer.render(scene, camera); },
-  };
-  requestAnimationFrame(frame);
-}
+    scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 6000);
 
-function nextFrame() {
-  return new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-}
+    if (progress) progress.style.width = '45%';
+    await nextFrame();
 
-function showFatal(err) {
-  const el = $('global-error');
-  if (!el) return;
-  el.textContent = `Driving Horizons could not start.\n${err && err.message ? err.message : String(err)}`;
-  el.classList.remove('hidden');
-}
+    world = new World(scene, renderer);
+    game.eventData = prepareEvents(world);
 
-function initRendererSize() {
-  const w = window.innerWidth, h = window.innerHeight;
-  const pr = Math.min(window.devicePixelRatio || 1, w < 800 ? 1.25 : 1.5);
-  quality.pixelRatio = pr;
-  renderer.setPixelRatio(pr);
-  renderer.setSize(w, h, false);
-}
+    if (progress) progress.style.width = '78%';
+    await nextFrame();
 
-function onResize() {
-  if (!renderer) return;
-  const w = window.innerWidth, h = window.innerHeight;
-  initRendererSize();
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  if (composer) {
-    composer.setPixelRatio(quality.pixelRatio);
-    composer.setSize(w, h);
-  }
-}
+    // Player vehicle
+    const pm = CAR_MODELS.player;
+    player = new Vehicle(scene, { color: pm.color, stripe: pm.stripe, accent: pm.accent, plate: 'DH 512 · FR', isPlayer: true });
+    player.yOffset = 0.13;
 
-function render() {
-  if (composer) composer.render();
-  else renderer.render(scene, camera);
-}
+    // Start position: on the Route de la Vallée near the festival
+    const startRoute = world.routes.grand;
+    const sInfo = world.nearestOnRoute('grand', 46, 128);
+    const sp = sampleRoute(startRoute, sInfo.cum, -2.2);
+    placePlayer(sp.x, sp.z, sp.heading, 0, true);
 
-// ===========================================================================
-// Traffic
-// ===========================================================================
-const TRAFFIC_COLORS = ['#b03a34', '#d9dbe0', '#274b8a', '#3d3f46', '#d9b23a', '#2d7a63', '#8a4a2e', '#e8e4da', '#5a6f8f'];
-function initTraffic() {
-  const main = roads.main;
-  for (let i = 0; i < 9; i++) {
-    const dir = i % 2 === 0 ? 1 : -1;
-    const api = createTrafficCar(scene, TRAFFIC_COLORS[i % TRAFFIC_COLORS.length]);
-    traffic.push({
-      api, u: (i * 0.113 + 0.071) % 1, dir, speed: 10.5 + (i % 4) * 1.5,
-      lane: dir > 0 ? 2.35 : -2.35,
-    });
-  }
-}
-function updateTraffic(dt) {
-  const main = roads.main;
-  for (const t of traffic) {
-    t.u = (t.u + (t.dir * t.speed * dt) / main.length + 1) % 1;
-    const p = sampleRoad(main, t.u, t.lane);
-    t.api.setPose(p.x, p.z, p.yaw + (t.dir < 0 ? Math.PI : 0), 0);
-    t.api.roll(dt, t.speed);
-  }
-}
+    setupComposer(renderer, scene, camera);
+    setupParticles();
+    setupRpmTicks();
+    buildEventListStatic();
+    bindUI(renderer, camera);
 
-// ===========================================================================
-// Camera
-// ===========================================================================
-function resetMenuPose() {
-  if (!car) return;
-  const cx = FESTIVAL_CENTER.x, cz = FESTIVAL_CENTER.z;
-  car.reset(cx + 11, cz + 15, 2.45);
-  car.steer = 0.28;
-  cameraSnap = true;
-}
+    if (progress) progress.style.width = '100%';
 
-function updateMenuCamera(dt) {
-  const cx = FESTIVAL_CENTER.x, cz = FESTIVAL_CENTER.z;
-  const by = heightAt(cx, cz);
-  const sway = Math.sin(elapsed * 0.055);
-  camera.position.set(cx + 47 + sway * 4.5, by + 8.6 + Math.sin(elapsed * 0.09) * 0.7, cz - 35 + sway * 3.2);
-  camLook.set(cx - 9, by + 4.6, cz + 6);
-  camera.lookAt(camLook);
-  if (Math.abs(camera.fov - 56) > 0.01) {
-    camera.fov = 56;
-    camera.updateProjectionMatrix();
-  }
-}
+    // Menu framing
+    cam.orbit = 0.9;
+    updateMenuCamera(0, true);
+    game.mode = 'menu';
+    game.ready = true;
+    show(dom.menu, true);
+    show(dom.hud, false);
 
-function updateCamera(dt, live) {
-  if (!car) return;
-  const h = heightAt(car.x, car.z);
-  if (ready && mode === 'menu') { updateMenuCamera(dt); return; }
-  const fx = Math.sin(car.yaw), fz = Math.cos(car.yaw);
-  const speedF = clamp(Math.abs(car.forwardSpeed) / 64, 0, 1);
-  let targetFov = 60;
+    // hide loader
+    dom.loader.classList.add('done');
+    setTimeout(() => { dom.loader.style.display = 'none'; }, 700);
 
-  if (cameraMode === 1) {
-    camera.position.set(car.x + fx * 0.4, h + 1.34, car.z + fz * 0.4);
-    camLook.set(car.x + fx * 22, h + 1.1, car.z + fz * 22);
-    camera.lookAt(camLook);
-    targetFov = 72 + speedF * 8;
-    cameraSnap = false;
-  } else {
-    const dist = 7.5 + speedF * 2.6;
-    const height = 2.9 + speedF * 0.55;
-    const dx = car.x - fx * dist, dz = car.z - fz * dist;
-    const dy = h + height;
-    const lx = car.x + fx * (3.2 + speedF * 7.5);
-    const ly = h + 1.28;
-    const lz = car.z + fz * (3.2 + speedF * 7.5);
-    if (cameraSnap || !live) {
-      camPos.set(dx, dy, dz);
-      camLook.set(lx, ly, lz);
-      cameraSnap = false;
-    } else {
-      const kp = 1 - Math.exp(-dt * 6.2);
-      const kl = 1 - Math.exp(-dt * 8.5);
-      camPos.x += (dx - camPos.x) * kp;
-      camPos.y += (dy - camPos.y) * kp;
-      camPos.z += (dz - camPos.z) * kp;
-      camLook.x += (lx - camLook.x) * kl;
-      camLook.y += (ly - camLook.y) * kl;
-      camLook.z += (lz - camLook.z) * kl;
-    }
-    const minY = heightAt(camPos.x, camPos.z) + 1.15;
-    if (camPos.y < minY) camPos.y = minY;
-    camera.position.copy(camPos);
-    camera.lookAt(camLook);
-    targetFov = 59 + speedF * 10;
-  }
-  const newFov = camera.fov + (targetFov - camera.fov) * Math.min(1, dt * 3.2);
-  if (Math.abs(newFov - camera.fov) > 0.02 || camera.aspect !== window.innerWidth / window.innerHeight) {
-    camera.fov = newFov;
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-  }
-}
-
-// ===========================================================================
-// Main loop
-// ===========================================================================
-function frame(now) {
-  requestAnimationFrame(frame);
-  const rawDt = Math.min(Math.max((now - lastFrame) / 1000, 0), 0.1);
-  lastFrame = now;
-  if (!ready) return;
-  const dt = Math.min(rawDt, 0.05);
-  elapsed += rawDt;
-  try {
-    update(dt);
-    render();
+    startLoops(renderer, scene, camera);
   } catch (err) {
     console.error(err);
-    showFatal(err);
-    ready = false;
+    dom.fatal.textContent = 'Unable to start Driving Horizons: ' + (err && err.message ? err.message : err);
+    dom.fatal.classList.remove('hidden');
+    dom.loader.classList.add('done');
+    setTimeout(() => { dom.loader.style.display = 'none'; }, 300);
   }
 }
 
-function update(dt) {
-  const playing = mode === 'driving' || mode === 'racing';
-  let locked = false;
-
-  if (playing) {
-    if (mode === 'racing' && race.active && (race.phase === 'countdown' || race.phase === 'finished')) locked = true;
-    const ctrl = input.state();
-    car.step(dt, ctrl, world, { locked });
-    car.updateVisual(dt, ctrl);
-
-    if (mode === 'racing' && race.active) race.update(dt);
-
-    const stillPlaying = mode === 'driving' || mode === 'racing';
-    if (stillPlaying) {
-      updateDrift(dt, true);
-      updateTraps(dt);
-      updateInteraction();
-      updateRegions(dt);
-      updateTraffic(dt);
-      audio.updateEngine({
-        active: true, rpm: car.rpm, throttle: locked ? 0.18 : ctrl.throttle,
-        speed: car.speedKmh, gear: car.gear, drift: car.drift, offroad: car.offroad,
-      });
-      const reg = regionAt(car.x, car.z);
-      ui.updateHUD(car, race.active ? race : null, reg);
-      ui.drawCompass(car, buildCompassTargets());
-      ui.drawMinimap(car, { race: race.active ? race : null, event: currentEvent });
-    }
-  } else {
-    updateDrift(dt, false);
-    audio.updateEngine({ active: false, rpm: 900, throttle: 0, speed: 0, gear: 1, drift: 0, offroad: false });
-    if (mode !== 'paused' && mode !== 'map') updateTraffic(dt);
-  }
-
-  // World markers always breathe & billboard nicely
-  for (const m of markers) {
-    m.group.userData.camDist = camera.position.distanceTo(m.group.position);
-    m.update(elapsed);
-  }
-
-  updateCamera(dt, playing);
-  focusTmp.set(car.x, heightAt(car.x, car.z) + 1.2, car.z);
-  world.update(dt, elapsed, camera, focusTmp);
+// ---------------------------------------------------------------------------
+// Post-processing (permanent HDR pipeline)
+// ---------------------------------------------------------------------------
+let composer = null;
+let bloomPass = null;
+function setupComposer(renderer, scn, camera) {
+  composer = new EffectComposer(renderer);
+  composer.setPixelRatio(renderer.getPixelRatio());
+  composer.setSize(window.innerWidth, window.innerHeight);
+  composer.addPass(new RenderPass(scn, camera));
+  bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.34, 0.55, 0.92);
+  composer.addPass(bloomPass);
+  composer.addPass(new OutputPass());
 }
 
-// ===========================================================================
-// Driving systems: drift, speed traps, interactions, region discovery
-// ===========================================================================
-function resetDrift() {
-  drift.active = false; drift.score = 0; drift.mult = 1; drift.idle = 0;
-  if (car) { car.driftChain = 0; car.driftMult = 1; car.slipAngle = 0; }
-  $('drift-meter')?.classList.remove('show');
+// ---------------------------------------------------------------------------
+// Tyre smoke / dust particles
+// ---------------------------------------------------------------------------
+const particles = [];
+let smokePool = [];
+function setupParticles() {
+  const tex = world.textures.smoke;
+  for (let i = 0; i < 42; i++) {
+    const mat = new THREE.SpriteMaterial({ map: tex, color: 0xf2ebdc, transparent: true, opacity: 0, depthWrite: false, fog: true });
+    const sp = new THREE.Sprite(mat);
+    sp.visible = false;
+    sp.frustumCulled = false;
+    scene.add(sp);
+    smokePool.push({ sp, mat, life: 0, max: 1, vel: new THREE.Vector3(), active: false, grow: 1 });
+  }
+}
+let smokeAcc = 0;
+function emitSmoke(x, y, z, vx, vz, color, strength) {
+  const p = smokePool.find((s) => !s.active);
+  if (!p) return;
+  p.active = true;
+  p.life = 0;
+  p.max = 0.75 + Math.random() * 0.5;
+  p.sp.position.set(x + (Math.random() - 0.5) * 0.4, y, z + (Math.random() - 0.5) * 0.4);
+  p.vel.set(vx * 0.35 + (Math.random() - 0.5) * 1.4, 0.7 + Math.random() * 0.9, vz * 0.35 + (Math.random() - 0.5) * 1.4);
+  p.mat.color.setHex(color);
+  p.mat.opacity = 0.34 * strength;
+  p.sp.scale.setScalar(0.7 + Math.random() * 0.4);
+  p.grow = 2.4 + Math.random() * 1.6;
+  p.sp.visible = true;
+}
+function updateParticles(dt) {
+  for (const p of smokePool) {
+    if (!p.active) continue;
+    p.life += dt;
+    const k = p.life / p.max;
+    if (k >= 1) { p.active = false; p.sp.visible = false; continue; }
+    p.sp.position.addScaledVector(p.vel, dt);
+    p.vel.multiplyScalar(1 - 1.2 * dt);
+    p.sp.scale.setScalar((0.7 + k * p.grow));
+    p.mat.opacity = Math.max(0, 0.34 * (1 - k) * (1 - k * 0.4));
+  }
 }
 
-function updateDrift(dt, live) {
-  if (!live || !car) {
-    if (drift.active || drift.score > 0) resetDrift();
+// ---------------------------------------------------------------------------
+// Physics helpers
+// ---------------------------------------------------------------------------
+function placePlayer(x, z, heading, speed = 0, snapCam = true) {
+  player.physics.reset(x, z, heading);
+  if (speed > 0) {
+    const p = player.physics;
+    p.vx = Math.sin(heading) * speed;
+    p.vz = Math.cos(heading) * speed;
+    p.speed = speed; p.vLong = speed;
+  }
+  player.wheelSpin = 0;
+  player.sync(0, true);
+  if (snapCam) {
+    cam.yaw = heading;
+    cam.snap = true;
+  }
+}
+
+function nearestRoadPoint(x, z, routeId = null) {
+  let best = null;
+  for (const r of ROADS) {
+    if (routeId && r.id !== routeId) continue;
+    const info = world.nearestOnRoute(r.id, x, z);
+    if (!best || info.dist < best.dist) best = { ...info, routeId: r.id };
+  }
+  return best;
+}
+
+function resetToRoad() {
+  const routeId = race && game.mode === 'event' ? race.ev.route : null;
+  const info = nearestRoadPoint(player.physics.x, player.physics.z, routeId);
+  if (!info) return;
+  const s = sampleRoute(world.routes[info.routeId], info.cum, 0);
+  const keepSpeed = game.mode === 'free' ? 0 : Math.min(18, Math.abs(player.physics.vLong) * 0.25);
+  placePlayer(s.x, s.z, s.heading, keepSpeed, true);
+  toast('Back on the road', info.routeId === 'hill' ? 'Route du Mont' : info.routeId === 'drive' ? 'Allée du Château' : info.routeId === 'circuit' ? 'Route des Lavandes' : 'Route de la Vallée', '#4ad9ff', 1600);
+}
+
+function stepPlayer(h, inputState) {
+  const p = player.physics;
+  const surface = world.surfaceAtCar(p.x, p.z);
+  const n = terrainNormal(p.x, p.z, 1.5);
+  const slope = { gx: n.x / n.y, gz: n.z / n.y };
+  p.step(h, inputState, surface, slope);
+  // World boundary (soft circular fence around the valley)
+  const dx = p.x - WORLD.hub.x, dz = p.z - WORLD.hub.z;
+  const d = Math.hypot(dx, dz);
+  if (d > WORLD.driveRadius) {
+    const nx = dx / d, nz = dz / d;
+    p.x = WORLD.hub.x + nx * WORLD.driveRadius;
+    p.z = WORLD.hub.z + nz * WORLD.driveRadius;
+    const vn = p.vx * nx + p.vz * nz;
+    if (vn > 0) { p.vx -= nx * vn; p.vz -= nz * vn; }
+  }
+  // Lake shore: soft push back when deep in the water
+  const ld = Math.hypot(p.x - WORLD.lake.x, p.z - WORLD.lake.z);
+  if (ld < WORLD.lake.radius - 4) {
+    const k = clamp((WORLD.lake.radius - 4 - ld) / 6, 0, 1);
+    p.vx = lerp(p.vx, 0, k * 0.06);
+    p.vz = lerp(p.vz, 0, k * 0.06);
+  }
+  return surface;
+}
+
+function readPlayerInput() {
+  const k = input.keys, t = input.touch;
+  const throttle = (k.has('KeyW') || k.has('ArrowUp') || t.throttle) ? 1 : 0;
+  const brake = (k.has('KeyS') || k.has('ArrowDown') || t.brake) ? 1 : 0;
+  const left = (k.has('KeyA') || k.has('ArrowLeft') || t.left) ? 1 : 0;
+  const right = (k.has('KeyD') || k.has('ArrowRight') || t.right) ? 1 : 0;
+  const handbrake = (k.has('Space') || t.handbrake) ? 1 : 0;
+  return { throttle, brake, steer: right - left, handbrake };
+}
+
+const _inp = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+function updatePlayerPhysics(dt) {
+  const raw = readPlayerInput();
+  _inp.throttle = raw.throttle;
+  _inp.brake = raw.brake;
+  _inp.steer = damp(_inp.steer, raw.steer, raw.steer === 0 ? 12 : 9, dt);
+  _inp.handbrake = raw.handbrake;
+  const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+  const h = dt / steps;
+  let surface = null;
+  for (let i = 0; i < steps; i++) surface = stepPlayer(h, _inp);
+  player.sync(dt);
+  return surface || player.physics.surface;
+}
+
+// ---------------------------------------------------------------------------
+// Camera
+// ---------------------------------------------------------------------------
+const _tmpV = new THREE.Vector3();
+const _tmpV2 = new THREE.Vector3();
+function updateMenuCamera(dt, instant = false) {
+  const p = player.physics;
+  cam.orbit += dt * 0.1;
+  const a = 0.82 + Math.sin(cam.orbit * 0.7) * 0.22;
+  const radius = 7.9;
+  const carY = terrainHeight(p.x, p.z) + 0.7;
+  const cx = p.x + Math.cos(a) * radius;
+  const cz = p.z + Math.sin(a) * radius;
+  let cy = carY + 1.08 + Math.sin(cam.orbit * 0.5) * 0.12;
+  cy = Math.max(cy, terrainHeight(cx, cz) + 0.9);
+  cam.pos.set(cx, cy, cz);
+  // frame the car on the right third of the screen
+  const fwdX = p.x - cx, fwdZ = p.z - cz;
+  const fl = Math.hypot(fwdX, fwdZ) || 1;
+  const rightX = -fwdZ / fl, rightZ = fwdX / fl;
+  cam.look.set(p.x - rightX * 2.1, carY + 0.12, p.z - rightZ * 2.1);
+  applyCamera(dt, 46, instant);
+}
+
+function updateChaseCamera(dt, active) {
+  const p = player.physics;
+  const m = camModes[cam.mode];
+  const carY = terrainHeight(p.x, p.z) + 0.14;
+  const speed = p.speed;
+  const speedK = clamp(speed / 64, 0, 1);
+
+  if (m.dist === 0) {
+    // Hood / bonnet camera
+    const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+    cam.pos.set(p.x + fx * 0.55, carY + 1.26 - Math.abs(p.longAccel) * 0.001, p.z + fz * 0.55);
+    cam.look.set(p.x + fx * 24, carY + 1.0, p.z + fz * 24);
+    applyCamera(dt, m.fov + speedK * 9, true);
     return;
   }
-  const drifting = car.drift > 0.24 && car.speedKmh > 35;
-  if (drifting) {
-    drift.active = true;
-    drift.idle = 0;
-    drift.mult = 1 + Math.min(4, Math.floor(drift.score / 450) * 0.5);
-    drift.score += dt * car.drift * Math.min(car.speedKmh, 240) * 0.55 * drift.mult;
-    car.driftChain = drift.score;
-    car.driftMult = drift.mult;
-    car.slipAngle = Math.atan2(car.lateralSpeed || 0, Math.max(3, Math.abs(car.forwardSpeed || 0)));
-  } else if (drift.active) {
-    drift.idle += dt;
-    if (drift.idle > 0.7) {
-      const gained = Math.round(drift.score);
-      if (gained > 80) {
-        const xp = Math.round(gained * 0.35);
-        const cr = Math.round(gained * 0.12);
-        progress.credits += cr;
-        addXP(xp);
-        saveProgress();
-        ui.syncProfile();
-        ui.skill('Drift Chain', `+${xp} XP · +${cr} CR`);
-        ui.toast(`<b>DRIFT CHAIN</b> · ${fmtInt(gained)} PTS`, { icon: '↯', cls: 'best', duration: 2800 });
-      }
-      drift.active = false; drift.score = 0; drift.mult = 1; drift.idle = 0;
-      car.driftChain = 0; car.driftMult = 1;
-    }
-  }
-}
 
-function updateTraps(dt) {
-  trapCooldown = Math.max(0, trapCooldown - dt);
-  if (trapCooldown > 0 || car.speedKmh < 40) return;
-  for (const trap of traps) {
-    if (Math.hypot(car.x - trap.x, car.z - trap.z) < 9.5) {
-      trapCooldown = 6;
-      const speed = Math.round(car.speedKmh);
-      const rec = progress.traps[trap.id];
-      if (!rec || speed > rec.best) {
-        progress.traps[trap.id] = { best: speed };
-        progress.credits += trap.rewardCR;
-        addXP(trap.rewardXP);
-        saveProgress();
-        ui.syncProfile();
-        ui.toast(`<b>SPEED TRAP</b> · ${speed} KM/H · +${trap.rewardCR} CR`, { icon: '⚡', cls: 'green', duration: 3600 });
-        audio.speedTrap();
-      } else {
-        ui.toast(`<b>SPEED TRAP</b> · ${speed} KM/H`, { icon: '⚡', duration: 2200 });
-      }
-      break;
-    }
+  // Chase yaw follows the car, blending slightly toward the velocity heading in a slide
+  let targetYaw = p.yaw;
+  if (speed > 3.5) {
+    const velYaw = Math.atan2(p.vx, p.vz);
+    targetYaw = p.yaw + angleDiff(p.yaw, velYaw) * 0.42;
   }
-}
+  if (!active) targetYaw = p.yaw;
+  cam.yaw += angleDiff(cam.yaw, targetYaw) * (1 - Math.exp(-dt * (active ? 4.6 : 2.6)));
+  const fx = Math.sin(cam.yaw), fz = Math.cos(cam.yaw);
+  const dist = m.dist + speedK * 1.35;
+  const height = m.height + speedK * 0.25;
+  let tx = p.x - fx * dist, tz = p.z - fz * dist;
+  let ty = carY + height;
+  // keep the camera above the terrain
+  const groundY = terrainHeight(tx, tz);
+  if (ty < groundY + 0.95) ty = groundY + 0.95;
 
-function updateInteraction() {
-  let best = null, bestD = 12.5;
-  if (mode === 'driving' && !race.active) {
-    for (const ev of events) {
-      const d = Math.hypot(car.x - ev.markerPos.x, car.z - ev.markerPos.z);
-      if (d < bestD) { bestD = d; best = ev; }
-    }
-  }
-  interactTarget = best;
-  if (best) {
-    if (!ui.isUnlocked(best)) ui.setInteract(`LOCKED · COMPLETE ${best.unlock} EVENTS`, best.name);
-    else ui.setInteract(`${best.typeLabel} · ENTER`, best.name);
+  if (cam.snap) {
+    cam.pos.set(tx, ty, tz);
+    cam.look.set(p.x + Math.sin(p.yaw) * m.ahead, carY + 1.0, p.z + Math.cos(p.yaw) * m.ahead);
+    cam.snap = false;
   } else {
-    ui.setInteract(null);
+    const k = 1 - Math.exp(-dt * 7.5);
+    cam.pos.x = lerp(cam.pos.x, tx, k);
+    cam.pos.y = lerp(cam.pos.y, ty, 1 - Math.exp(-dt * 5.5));
+    cam.pos.z = lerp(cam.pos.z, tz, k);
+    const lk = 1 - Math.exp(-dt * 9);
+    cam.look.x = lerp(cam.look.x, p.x + Math.sin(p.yaw) * m.ahead, lk);
+    cam.look.y = lerp(cam.look.y, carY + 1.0, lk);
+    cam.look.z = lerp(cam.look.z, p.z + Math.cos(p.yaw) * m.ahead, lk);
+  }
+  applyCamera(dt, m.fov + speedK * 9.5, false);
+}
+
+function applyCamera(dt, targetFov, instant = false) {
+  const camera = activeCamera;
+  if (!camera) return;
+  cam.fov = instant ? targetFov : damp(cam.fov, targetFov, 4.5, dt);
+  if (Math.abs(camera.fov - cam.fov) > 0.01) {
+    camera.fov = cam.fov;
+    camera.updateProjectionMatrix();
+  }
+  const p = player.physics;
+  let sx = 0, sy = 0;
+  if (!instant && game.mode !== 'menu') {
+    const off = player.physics.surface && !player.physics.surface.onRoad ? clamp(p.speed / 40, 0, 1) : 0;
+    const amt = 0.006 + off * 0.035 + clamp(p.speed / 64, 0, 1) * 0.008;
+    sx = Math.sin(game.time * 47.3) * amt;
+    sy = Math.cos(game.time * 39.1) * amt * 0.8;
+  }
+  camera.position.set(cam.pos.x + sx, cam.pos.y + sy, cam.pos.z);
+  camera.lookAt(cam.look);
+}
+let activeCamera = null;
+
+// ---------------------------------------------------------------------------
+// Rival AI
+// ---------------------------------------------------------------------------
+function createRivals(ev, ed) {
+  const rivals = [];
+  const closed = ed.aiPath.closed;
+  for (let i = 0; i < ev.rivals; i++) {
+    const def = RIVAL_DEFS[i % RIVAL_DEFS.length];
+    const v = new Vehicle(scene, {
+      color: def.color, stripe: def.stripe, accent: def.accent, plate: `DH ${200 + i * 37} · FR`, simple: true, isPlayer: false,
+    });
+    let startDist = 0, lateral;
+    if (closed) {
+      lateral = i % 2 === 0 ? 1.8 : -1.8;
+      startDist = -(7 + i * 7);
+    } else {
+      lateral = [0.4, 2.4, 4.0, -0.8][i] ?? 0.4;
+      startDist = 0;
+    }
+    const r = {
+      name: def.name, color: def.color, vehicle: v, dist: startDist, lateral, baseLateral: lateral,
+      speed: 0, finished: false, finishTime: 0, phase: i * 1.7 + 0.6, skill: 0.97 + i * 0.012,
+    };
+    rivals.push(r);
+    placeRival(r, ed, 0, true);
+  }
+  return rivals;
+}
+
+function placeRival(r, ed, dt, instant = false) {
+  const wob = ed.aiPath.closed ? Math.sin(game.time * 0.7 + r.phase) * 0.55 : 0;
+  const lat = r.lateral + wob;
+  const s = samplePath(ed.aiPath, Math.max(0, r.dist), lat);
+  if (instant && r.dist < 0) {
+    // negative dist wraps on closed paths automatically inside samplePath
+    const s2 = samplePath(ed.aiPath, r.dist, lat);
+    s.x = s2.x; s.z = s2.z; s.heading = s2.heading;
+  }
+  const v = r.vehicle;
+  v.root.position.set(s.x, terrainHeight(s.x, s.z) + 0.03, s.z);
+  v.root.rotation.y = s.heading;
+  // gentle body lean in corners
+  const b = v.model.body;
+  b.rotation.z = damp(b.rotation.z, clamp(Math.sin(game.time * 1.3 + r.phase) * 0.02, -0.04, 0.04), 5, dt || 1);
+  // spin wheels
+  v.wheelSpin += (r.speed / 0.35) * (dt || 0);
+  for (const w of v.model.wheels) {
+    w.spin.rotation.x = v.wheelSpin;
+    if (w.front) w.pivot.rotation.y = Math.sin(game.time * 0.9 + r.phase) * 0.04;
+  }
+  const mm = v.model.mats;
+  mm.tailMat.emissiveIntensity = r.speed > 1 ? 3.2 : 6.0;
+}
+
+function updateRivals(dt) {
+  if (!race || !race.rivals) return;
+  const ed = race.ed;
+  const total = ed.totalLen;
+  for (const r of race.rivals) {
+    if (r.finished) {
+      // ease to a stop just past the finish
+      r.speed = damp(r.speed, 0, 1.5, dt);
+      r.dist += r.speed * dt * 0.25;
+      placeRival(r, ed, dt);
+      continue;
+    }
+    // Rubber-band pacing keeps the pack close without being unfair
+    const diff = race.playerDist - r.dist;
+    let pace = clamp(1 + diff * 0.0021, 0.9, 1.055) * r.skill;
+    // Slow down slightly when the player has finished
+    if (race.phase === 'finished') pace = 0.96;
+    const target = aiSpeedAt(ed, Math.max(0, r.dist)) * pace;
+    const rate = target > r.speed ? 6.8 : 13.5;
+    r.speed += clamp(target - r.speed, -rate * dt, rate * dt);
+    r.dist += r.speed * dt;
+    // nudge around the player if alongside
+    const p = player.physics;
+    const s = samplePath(ed.aiPath, Math.max(0, r.dist), r.lateral);
+    const dx = s.x - p.x, dz = s.z - p.z;
+    if (dx * dx + dz * dz < 36 && Math.abs(r.lateral) < 3.6) {
+      const side = (-dz * Math.cos(s.heading) + dx * Math.sin(s.heading)); // lateral of player relative to rival
+      const away = side >= 0 ? 1 : -1;
+      r.lateral = clamp(r.lateral - away * dt * 1.8, -3.8, 3.8);
+    } else {
+      r.lateral = damp(r.lateral, r.baseLateral, 1.2, dt);
+    }
+    if (r.dist >= total) {
+      r.finished = true;
+      r.finishTime = race.raceTime;
+      r.dist = total;
+    }
+    placeRival(r, ed, dt);
   }
 }
 
-function updateRegions(dt) {
-  regionCooldown = Math.max(0, regionCooldown - dt);
-  const reg = regionAt(car.x, car.z);
-  if (reg.id !== lastRegionId) {
-    lastRegionId = reg.id;
-    if (regionCooldown <= 0 && mode === 'driving') {
-      regionCooldown = 6;
-      ui.showIntro(reg);
+function removeRivals() {
+  if (!race || !race.rivals) return;
+  for (const r of race.rivals) {
+    scene.remove(r.vehicle.root);
+    r.vehicle.root.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        for (const m of mats) m.dispose();
+      }
+    });
+  }
+  race.rivals = null;
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+function makeTargetsHTML(ev) {
+  if (ev.targets) {
+    const fmt = (v) => ev.type === 'speed' ? `${v} km/h` : ev.type === 'hillclimb' ? formatShortTime(v) : `${formatScore(v)} pts`;
+    return ['gold', 'silver', 'bronze'].map((t) =>
+      `<div class="target-row ${t}" data-tier="${t}"><i></i><span class="tr-name">${t.toUpperCase()}</span><span class="tr-need">${fmt(ev.targets[t])}</span><span class="tr-cur">—</span></div>`
+    ).join('');
+  }
+  return `
+    <div class="target-row gold" data-tier="gold"><i></i><span class="tr-name">WIN</span><span class="tr-need">1st place</span><span class="tr-cur">—</span></div>
+    <div class="target-row silver" data-tier="silver"><i></i><span class="tr-name">PODIUM</span><span class="tr-need">Top 3</span><span class="tr-cur">—</span></div>
+    <div class="target-row bronze" data-tier="bronze"><i></i><span class="tr-name">FINISH</span><span class="tr-need">${ev.type === 'circuit' ? ev.laps + ' laps' : 'Sprint'}</span><span class="tr-cur">—</span></div>`;
+}
+
+function eventStartPlacement(ev, ed) {
+  const lap = ev.type === 'circuit';
+  const lateral = ev.rivals > 0 ? -2.2 : 0;
+  const s = sampleRoute(ed.route, ed.startCum, lateral);
+  return s;
+}
+
+function startEvent(id) {
+  const ev = EVENTS.find((e) => e.id === id);
+  if (!ev) return;
+  const ed = game.eventData[ev.id];
+
+  // Leave any existing race cleanly
+  if (race) { removeRivals(); }
+  leaveResults(true);
+  unlockAudio();
+  audio.click();
+
+  game.mode = 'event';
+  game.paused = false;
+  show(dom.menu, false);
+  show(dom.hud, true);
+  show(dom.resultsOverlay, false);
+  show(dom.pauseOverlay, false);
+  show(dom.freePanel, false);
+  show(dom.racePanel, true);
+  show(dom.eventHud, true);
+  dom.prompt.classList.add('hidden');
+  closeMap(false, true);
+
+  race = {
+    ev, ed, phase: 'countdown', countdownT: 3.0, countdownLast: null, goT: 0,
+    raceTime: 0, playerDist: 0, lastCum: ed.startCum, lapsDone: 0, bestLap: null, lapStart: 0,
+    topSpeed: 0, rivals: null, playerRank: null, playerFinishTime: null,
+    finishDelay: 0, resultsShown: false,
+    driftScore: 0, driftStreak: 0, driftCombo: 1, driftGrace: 0,
+  };
+
+  const start = eventStartPlacement(ev, ed);
+  const rolling = ev.type === 'speed' || ev.type === 'drift';
+  placePlayer(start.x, start.z, start.heading, rolling ? 23 : 0, true);
+
+  if (ev.rivals > 0) race.rivals = createRivals(ev, ed);
+
+  // HUD event chrome
+  dom.raceTag.textContent = ev.tag;
+  dom.raceTag.style.setProperty('--accent', ev.accent);
+  dom.raceName.textContent = ev.name;
+  dom.eventHud.style.setProperty('--accent', ev.accent);
+  dom.racePanel.style.setProperty('--accent', ev.accent);
+  dom.eventHud.classList.remove('hidden');
+  dom.eventHud.style.display = '';
+  dom.leaderboard.innerHTML = '';
+  dom.leaderboard.classList.toggle('hidden', !(ev.rivals > 0));
+  dom.targets.innerHTML = makeTargetsHTML(ev);
+  dom.targets.dataset.event = ev.id;
+  race.uiAcc = 0;
+
+  setCountdown('3');
+  race.countdownLast = 3;
+  audio.countdown(false);
+
+  skill.active = false; skill.chain = 0; skill.base = 0;
+  cam.mode = 0;
+  cam.yaw = start.heading;
+  cam.snap = true;
+  hideCountdown();
+  setCountdown('3');
+  toast(ev.name, `${ev.tag} · ${ev.carClass}`, ev.accent, 2400);
+}
+
+function updateRaceCountdown(dt) {
+  race.countdownT -= dt;
+  if (race.countdownT <= 0) {
+    race.phase = 'racing';
+    race.raceTime = 0;
+    race.goT = 0.95;
+    race.lastCum = world.nearestOnRoute(race.ev.route, player.physics.x, player.physics.z).cum;
+    setCountdown('GO!', true);
+    audio.countdown(true);
+    cam.snap = false;
+    return;
+  }
+  const n = Math.max(1, Math.ceil(race.countdownT));
+  if (n !== race.countdownLast) {
+    race.countdownLast = n;
+    setCountdown(String(n));
+    audio.countdown(false);
+  }
+}
+
+function updateRaceProgress() {
+  const p = player.physics;
+  const ed = race.ed;
+  const info = world.nearestOnRoute(race.ev.route, p.x, p.z);
+  const L = ed.route.length;
+  let d = info.cum - race.lastCum;
+  if (ed.route.closed) {
+    if (d > L / 2) d -= L;
+    else if (d < -L / 2) d += L;
+  }
+  race.lastCum = info.cum;
+  if (Math.abs(d) < 60) race.playerDist += d;
+  if (!ed.route.closed) race.playerDist = clamp(race.playerDist, 0, ed.totalLen + 80);
+  else race.playerDist = clamp(race.playerDist, 0, ed.totalLen);
+
+  if (race.ev.type === 'circuit') {
+    const completed = Math.floor(race.playerDist / L + 1e-6);
+    if (completed > race.lapsDone) {
+      const lapTime = race.raceTime - race.lapStart;
+      race.lapStart = race.raceTime;
+      race.lapsDone = completed;
+      race.bestLap = race.bestLap == null ? lapTime : Math.min(race.bestLap, lapTime);
+      if (completed < race.ev.laps) {
+        toast(`LAP ${completed + 1} / ${race.ev.laps}`, `Lap time ${formatTime(lapTime)}`, race.ev.accent, 2200);
+        audio.beep(880, 0.12, 0.1, 'triangle');
+      }
     }
   }
 }
 
-function buildCompassTargets() {
-  const targets = [];
-  if (race.active && race.phase !== 'finished') {
-    const cp = race.currentCheckpoint();
-    if (cp) targets.push({ x: cp.x, z: cp.z, color: cp.isFinish ? '#7cf0c0' : '#ffd166', primary: true, label: true, always: true });
-    return targets;
+function finishRace() {
+  race.phase = 'finished';
+  race.playerFinishTime = race.raceTime;
+  race.finishDelay = 1.15;
+  if (race.ev.rivals > 0) {
+    race.playerRank = 1 + race.rivals.filter((r) => r.finished).length;
   }
-  for (const ev of events) {
-    const d = Math.hypot(ev.markerPos.x - car.x, ev.markerPos.z - car.z);
-    if (d < 680) targets.push({ x: ev.markerPos.x, z: ev.markerPos.z, color: ev.color, primary: false });
+  hideCountdown();
+  if (race.ev.type === 'drift' || race.ev.type === 'speed' || race.ev.type === 'hillclimb') {
+    audio.success();
   }
-  for (const trap of traps) {
-    const d = Math.hypot(trap.x - car.x, trap.z - car.z);
-    if (d < 380) targets.push({ x: trap.x, z: trap.z, color: trap.color, primary: false });
-  }
-  return targets;
+  // hold the car straight-ish
+  input.keys.clear();
 }
 
-function addXP(n) {
-  if (!n) return;
-  const before = 1 + Math.floor(progress.xp / 1000);
-  progress.xp += n;
-  const after = 1 + Math.floor(progress.xp / 1000);
-  if (after > before) {
-    ui.toast(`<b>LEVEL ${after}</b> · the festival is taking notice`, { icon: '↑', cls: 'green', duration: 3800 });
+function medalForTargets(ev, value) {
+  const t = ev.targets;
+  if (!t) return { tier: null };
+  if (ev.type === 'hillclimb') {
+    if (value <= t.gold) return { tier: 'gold' };
+    if (value <= t.silver) return { tier: 'silver' };
+    if (value <= t.bronze) return { tier: 'bronze' };
+    return { tier: null };
   }
+  // speed / drift: higher is better
+  if (value >= t.gold) return { tier: 'gold' };
+  if (value >= t.silver) return { tier: 'silver' };
+  if (value >= t.bronze) return { tier: 'bronze' };
+  return { tier: null };
 }
 
-function fmtInt(n) { return Math.round(n).toLocaleString('en-US'); }
+function currentRaceMetric() {
+  if (!race) return 0;
+  if (race.ev.type === 'drift') return race.driftScore;
+  if (race.ev.type === 'speed') return race.raceTime > 0.25 ? (race.ed.sliceLen / race.raceTime) * 3.6 : 0;
+  if (race.ev.type === 'hillclimb') return race.raceTime;
+  return 0;
+}
 
-// ===========================================================================
-// Mode transitions
-// ===========================================================================
-function fadeDo(fn) {
-  const fade = $('fade');
-  fade.classList.add('on');
-  setTimeout(() => {
-    try { fn(); } finally {
-      setTimeout(() => fade.classList.remove('on'), 90);
+function showResults() {
+  if (!race || race.resultsShown) return;
+  race.resultsShown = true;
+  const ev = race.ev;
+  game.mode = 'results';
+  game.paused = false;
+  hideCountdown();
+
+  let tier = null, place = null, headline = '', medalMain = '', medalSmall = '', reward = 0, statRows = [];
+
+  if (ev.rivals > 0) {
+    place = clamp(race.playerRank || 4, 1, ev.rivals + 1);
+    tier = place === 1 ? 'gold' : place === 2 ? 'silver' : place === 3 ? 'bronze' : null;
+    const mult = place === 1 ? 1 : place === 2 ? 0.7 : place === 3 ? 0.5 : 0.3;
+    reward = Math.round(ev.reward * mult);
+    headline = place === 1 ? 'Victory in the valley.' : place === 2 ? 'So close — second across the line.' : place === 3 ? 'On the podium in Provence.' : 'Points finish — the podium slipped away.';
+    medalMain = String(place);
+    medalSmall = 'PLACE';
+    statRows.push(['FINISH TIME', formatTime(race.playerFinishTime ?? race.raceTime)]);
+    if (ev.type === 'circuit' && race.bestLap != null) statRows.push(['BEST LAP', formatTime(race.bestLap)]);
+    statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
+    statRows.push(['GRID', `${place} of ${ev.rivals + 1}`]);
+  } else {
+    const value = currentRaceMetric();
+    tier = medalForTargets(ev, value).tier;
+    const mult = tier === 'gold' ? 1 : tier === 'silver' ? 0.7 : tier === 'bronze' ? 0.5 : 0.25;
+    reward = Math.round(ev.reward * mult);
+    medalMain = tier === 'gold' ? 'I' : tier === 'silver' ? 'II' : tier === 'bronze' ? 'III' : '—';
+    medalSmall = tier ? tier.toUpperCase() : 'FINISH';
+    if (ev.type === 'hillclimb') {
+      headline = tier === 'gold' ? 'The mountain bowed to you.' : tier === 'silver' ? 'A strong climb up Ventoux.' : tier === 'bronze' ? 'Bronze on the slopes.' : 'The mountain wins this time.';
+      statRows.push(['CLIMB TIME', formatTime(race.raceTime)]);
+      statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
+      statRows.push(['GOLD TARGET', formatShortTime(ev.targets.gold)]);
+    } else if (ev.type === 'speed') {
+      const avg = currentRaceMetric();
+      headline = tier === 'gold' ? 'Flat out and flawless.' : tier === 'silver' ? 'Quick, but there is more pace.' : tier === 'bronze' ? 'Bronze through the speed zone.' : 'Not quick enough this run.';
+      statRows.push(['AVERAGE SPEED', `${avg.toFixed(1)} km/h`]);
+      statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
+      statRows.push(['GOLD TARGET', `${ev.targets.gold} km/h`]);
+    } else if (ev.type === 'drift') {
+      headline = tier === 'gold' ? 'Sideways and spectacular.' : tier === 'silver' ? 'A stylish slide through the lavender.' : tier === 'bronze' ? 'Bronze in the drift zone.' : 'More angle, more points next time.';
+      statRows.push(['DRIFT SCORE', formatScore(race.driftScore)]);
+      statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
+      statRows.push(['GOLD TARGET', `${formatScore(ev.targets.gold)} pts`]);
     }
-  }, 340);
+  }
+
+  game.credits += reward;
+  updateCredits();
+
+  dom.resultsKicker.innerHTML = `<span class="tricolor"></span> ${tier ? tier.toUpperCase() + ' FINISH' : 'EVENT COMPLETE'} · ${ev.tag}`;
+  dom.resultsTitle.textContent = ev.name;
+  dom.resultsHeadline.textContent = headline;
+  dom.resultsMedal.className = 'medal ' + (tier || 'none');
+  dom.resultsMedal.innerHTML = `<span class="medal-ring"></span><b>${medalMain}</b><small>${medalSmall}</small>`;
+  dom.resultStats.innerHTML = statRows.map(([k, v]) => `<div class="rstat"><small>${k}</small><b>${v}</b></div>`).join('');
+  dom.resultReward.innerHTML = reward > 0 ? `+ ${fmtInt(reward)} <small>CR</small>` : 'No reward this run';
+  dom.resultRetry.textContent = 'Retry Event';
+  show(dom.resultsOverlay, true);
+  show(dom.eventHud, false);
+  show(dom.racePanel, false);
+  audio.success();
+  toast(tier ? `${tier.toUpperCase()} · ${ev.name}` : `${ev.name} complete`, `+ ${fmtInt(reward)} CR`, ev.accent, 3200);
+}
+
+function leaveResults(silent = false) {
+  show(dom.resultsOverlay, false);
+  if (!silent && race) {
+    // exiting results without retry: clear race state and return to free roam
+  }
+}
+
+function continueDriving() {
+  if (!race) return;
+  removeRivals();
+  race = null;
+  game.mode = 'free';
+  game.paused = false;
+  show(dom.resultsOverlay, false);
+  show(dom.racePanel, false);
+  show(dom.eventHud, false);
+  show(dom.freePanel, true);
+  show(dom.hud, true);
+  hideCountdown();
+  // make sure we are not left stranded inside a field / wall
+  if (!player.physics.surface || !player.physics.surface.onRoad) {
+    const info = nearestRoadPoint(player.physics.x, player.physics.z, 'grand');
+    if (info && info.dist > 25) {
+      const s = sampleRoute(world.routes[info.routeId], info.cum, 0);
+      placePlayer(s.x, s.z, s.heading, 0, true);
+    }
+  }
+  const p = player.physics;
+  // gentle stop after event end
+  p.vx *= 0.35; p.vz *= 0.35;
+  audio.click();
+}
+
+function retryEvent() {
+  if (!race) return;
+  const id = race.ev.id;
+  show(dom.resultsOverlay, false);
+  startEvent(id);
+}
+
+function exitToFestival() {
+  game.paused = false;
+  show(dom.pauseOverlay, false);
+  if (race) { removeRivals(); race = null; }
+  hideCountdown();
+  game.mode = 'free';
+  show(dom.resultsOverlay, false);
+  show(dom.eventHud, false);
+  show(dom.racePanel, false);
+  show(dom.freePanel, true);
+  show(dom.hud, true);
+  const startRoute = world.routes.grand;
+  const sInfo = world.nearestOnRoute('grand', 46, 128);
+  const sp = sampleRoute(startRoute, sInfo.cum, -2.2);
+  placePlayer(sp.x, sp.z, sp.heading, 0, true);
+  skill.active = false;
+  audio.click();
 }
 
 function startGame() {
-  if (mode !== 'menu' || starting) return;
-  starting = true;
-  audio.start();
-  audio.setMuted(!progress.sound);
-  audio.setMusic(!!progress.music);
-  ui.setToggles(progress.music, progress.sound);
-  const main = roads.main;
-  const startU = nearestU(main, 120, 560) + 0.0008;
-  fadeDo(() => {
-    const s = sampleRoad(main, startU, -1.6);
-    car.reset(s.x, s.z, s.yaw);
-    cameraSnap = true;
-    cameraMode = 0;
-    mode = 'driving';
-    document.body.classList.add('playing');
-    ui.showHUD();
-    ui.setInteract(null);
-    ui.hideCountdown();
-    lastRegionId = regionAt(car.x, car.z).id;
-    regionCooldown = 5;
-    trapCooldown = 2;
-    resetDrift();
-    interactTarget = null;
-    starting = false;
-    input.clear();
-    ui.showIntro(REGIONS[lastRegionId]);
-    const first = events[0];
-    ui.toast(`<b>${first.name.toUpperCase()}</b> · ${first.lengthKm.toFixed(1)} km · follow the gold beacon`, { icon: '★', duration: 4600 });
-  });
+  if (game.mode !== 'menu') return;
+  unlockAudio();
+  audio.click();
+  game.mode = 'free';
+  show(dom.menu, false);
+  show(dom.hud, true);
+  show(dom.freePanel, true);
+  cam.mode = 0;
+  cam.yaw = player.physics.yaw;
+  cam.snap = true;
+  skill.active = false;
+  toast('Bienvenue en Vallée de Lumière', 'Free roam · drive to a glowing event marker and press E', '#ffd24a', 4200);
 }
 
-function pauseGame() {
-  if (mode !== 'driving' && mode !== 'racing') return;
-  mode = 'paused';
-  ui.showPause(race.active && race.phase !== 'finished' && race.phase !== 'idle');
-  input.clear();
-  audio.updateEngine({ active: false, rpm: 900, throttle: 0, speed: 0, gear: 1 });
+// ---------------------------------------------------------------------------
+// Free-roam skill chain
+// ---------------------------------------------------------------------------
+function updateSkillChain(dt, surface) {
+  const p = player.physics;
+  const drifting = p.drifting && p.speed > 7;
+  if (drifting) {
+    skill.active = true;
+    skill.chain += dt;
+    skill.grace = 1.5;
+    const combo = Math.min(5, 1 + Math.floor(skill.chain / 3.5) * 0.5);
+    skill.mult = combo;
+    const grip = surface && surface.type === 'asphalt' ? 1 : 0.55;
+    skill.base += dt * 170 * (0.55 + p.driftIntensity * 1.25) * grip;
+  } else if (skill.active) {
+    skill.grace -= dt;
+    if (skill.grace <= 0) {
+      const total = Math.round(skill.base * skill.mult);
+      if (total > 20) {
+        const cr = Math.max(5, Math.round(total * 0.07));
+        game.credits += cr;
+        skill.lastBanked = cr;
+        skill.bankedAt = game.time;
+        updateCredits();
+        toast(`Skill chain +${fmtInt(total)}`, `+ ${fmtInt(cr)} CR banked`, '#ffd24a', 2400);
+        audio.beep(1040, 0.12, 0.1, 'triangle');
+        audio.beep(1320, 0.16, 0.08, 'triangle');
+      }
+      skill.active = false; skill.chain = 0; skill.base = 0; skill.mult = 1;
+    }
+  }
 }
 
-function resumeGame() {
-  if (mode !== 'paused') return;
-  ui.hidePause();
-  if (race.active && race.phase !== 'finished' && race.phase !== 'idle') mode = 'racing';
-  else mode = 'driving';
-  cameraSnap = true;
-  input.clear();
+function skillTotal() { return skill.base * skill.mult; }
+
+function updateFreeHud() {
+  const p = player.physics;
+  if (skill.active) {
+    dom.skillMult.textContent = `x${skill.mult.toFixed(1)}`;
+    dom.skillScore.textContent = fmtInt(skillTotal());
+    dom.skillSub.textContent = 'DRIFTING · HOLD THE ANGLE';
+    dom.skillChain.classList.add('active');
+  } else if (game.time - skill.bankedAt < 2.4) {
+    dom.skillMult.textContent = 'x1.0';
+    dom.skillScore.textContent = '0';
+    dom.skillSub.textContent = `CHAIN BANKED · +${fmtInt(skill.lastBanked)} CR`;
+    dom.skillChain.classList.remove('active');
+  } else {
+    dom.skillMult.textContent = 'x1.0';
+    dom.skillScore.textContent = '0';
+    dom.skillSub.textContent = 'DRIFT TO BUILD A CHAIN';
+    dom.skillChain.classList.remove('active');
+  }
+
+  // next event panel
+  const ne = game.nearestEvent;
+  if (ne) {
+    const ev = ne.ev;
+    const d = ne.dist;
+    dom.neDist.textContent = d > 950 ? `${(d / 1000).toFixed(2)} km` : `${Math.round(d)} m`;
+    dom.neName.textContent = ev.name;
+    dom.neTag.textContent = `${ev.tag} · ${ev.type === 'circuit' ? ev.laps + ' LAPS' : ev.type === 'drift' ? ev.duration + ' SEC' : 'SPRINT'}`;
+    dom.neIcon.innerHTML = EVENT_ICONS[ev.icon] || '';
+    dom.neIcon.style.color = ev.accent;
+    dom.neIcon.style.background = ev.accent + '22';
+    dom.neIcon.style.borderColor = ev.accent + '66';
+    dom.nextEvent.style.setProperty('--accent', ev.accent);
+    const bearing = Math.atan2(ne.x - p.x, ne.z - p.z);
+    const rel = angleDiff(p.yaw, bearing);
+    dom.neArrow.style.transform = `rotate(${rel}rad)`;
+    dom.neArrow.style.color = ev.accent;
+  }
 }
 
-function quitToMenu() {
-  if (mode !== 'paused') return;
-  ui.hidePause();
-  disposeRace();
-  ui.hideCountdown();
-  ui.hideHUD();
-  resetDrift();
-  currentEvent = null;
-  mode = 'menu';
-  document.body.classList.remove('playing');
-  resetMenuPose();
-  input.clear();
-  audio.updateEngine({ active: false, rpm: 900, throttle: 0, speed: 0, gear: 1 });
-  ui.setSaveHint();
-  saveProgress();
+// ---------------------------------------------------------------------------
+// HUD (per-frame + throttled)
+// ---------------------------------------------------------------------------
+const hudCache = {};
+const RPM_ARC_LEN = (() => { try { return dom.rpmArc.getTotalLength(); } catch (e) { return 314.16; } })();
+function setupRpmTicks() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const cx = 130, cy = 134, R = 100;
+  for (let i = 0; i <= 8; i++) {
+    const a = Math.PI - (i / 8) * Math.PI;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const major = i % 2 === 0;
+    const r1 = R - 3, r2 = R - (major ? 11 : 7);
+    const line = document.createElementNS(NS, 'line');
+    line.setAttribute('x1', cx + ca * r1); line.setAttribute('y1', cy - sa * r1);
+    line.setAttribute('x2', cx + ca * r2); line.setAttribute('y2', cy - sa * r2);
+    line.setAttribute('stroke', i >= 7 ? '#ff5c4a' : 'rgba(255,255,255,0.42)');
+    line.setAttribute('stroke-width', major ? 1.8 : 1.1);
+    dom.rpmTicks.appendChild(line);
+    if (major) {
+      const t = document.createElementNS(NS, 'text');
+      t.setAttribute('x', cx + ca * (R - 21));
+      t.setAttribute('y', cy - sa * (R - 21) + 3);
+      t.setAttribute('text-anchor', 'middle');
+      t.setAttribute('font-size', '9');
+      t.setAttribute('font-weight', '700');
+      t.setAttribute('fill', i >= 7 ? '#ff8b7a' : 'rgba(255,255,255,0.5)');
+      t.textContent = String(i);
+      dom.rpmTicks.appendChild(t);
+    }
+  }
+  dom.rpmArc.style.strokeDasharray = `${RPM_ARC_LEN}`;
+  dom.rpmArc.style.strokeDashoffset = `${RPM_ARC_LEN}`;
+}
+
+function setText(el, key, val) {
+  if (hudCache[key] !== val) { hudCache[key] = val; el.textContent = val; }
+}
+
+function updateCredits() {
+  dom.credits.textContent = fmtInt(game.credits);
+}
+
+function updateHud(dt) {
+  const p = player.physics;
+  const kmh = Math.max(0, Math.round(Math.abs(p.vLong) * 3.6));
+  setText(dom.speed, 'speed', String(kmh));
+  setText(dom.gear, 'gear', p.reverse ? 'R' : String(p.gear));
+  setText(dom.rpm, 'rpm', String(Math.round(p.rpm)));
+  const rpmFrac = clamp((p.rpm - 800) / 7100, 0, 1);
+  dom.rpmArc.style.strokeDashoffset = `${RPM_ARC_LEN * (1 - rpmFrac)}`;
+
+  const surf = world.surfaceAtCar(p.x, p.z);
+  setText(dom.surface, 'surface', SURFACE_LABELS[surf.type] || surf.type.toUpperCase());
+
+  const region = regionAt(p.x, p.z);
+  if (region !== game.regionName) {
+    game.regionName = region;
+    dom.region.textContent = region;
+  }
+
+  // nearest event (free roam)
+  if (game.mode === 'free') {
+    let best = null;
+    for (const ev of EVENTS) {
+      const info = world.eventStartInfo[ev.id];
+      const d = Math.hypot(info.x - p.x, info.z - p.z);
+      if (!best || d < best.dist) best = { ev, dist: d, x: info.x, z: info.z };
+    }
+    game.nearestEvent = best;
+    const near = best && best.dist < 19 && p.speed < 9;
+    if (near) {
+      show(dom.prompt, true);
+      setText(dom.promptEvent, 'promptEvent', best.ev.name);
+      dom.prompt.style.setProperty('--accent', best.ev.accent);
+    } else {
+      show(dom.prompt, false);
+    }
+    updateFreeHud();
+  } else if (game.mode === 'event' && race) {
+    const ev = race.ev;
+    const displayLap = Math.min(ev.laps || 1, race.lapsDone + 1);
+    if (ev.type === 'circuit') {
+      setText(dom.raceLap, 'raceLap', `LAP ${displayLap}/${ev.laps}`);
+    } else if (ev.type === 'drift') {
+      setText(dom.raceLap, 'raceLap', `DRIFT · ${Math.max(0, Math.ceil(ev.duration - race.raceTime))}s`);
+    } else if (ev.type === 'hillclimb') setText(dom.raceLap, 'raceLap', 'TIME ATTACK');
+    else if (ev.type === 'speed') setText(dom.raceLap, 'raceLap', 'SPEED ZONE');
+    else setText(dom.raceLap, 'raceLap', 'SPRINT');
+    setText(dom.raceTime, 'raceTime', formatTime(race.phase === 'countdown' ? 0 : race.raceTime));
+
+    race.uiAcc += dt;
+    if (race.uiAcc > 0.12) {
+      race.uiAcc = 0;
+      updateRacePanels();
+    }
+  }
+}
+
+function updateRacePanels() {
+  if (!race) return;
+  const ev = race.ev, p = player.physics;
+  // Targets
+  if (dom.targets.dataset.event === ev.id) {
+    if (ev.targets) {
+      const metric = currentRaceMetric();
+      const rows = dom.targets.querySelectorAll('.target-row');
+      rows.forEach((row) => {
+        const t = row.dataset.tier;
+        const need = ev.targets[t];
+        let reached, curText;
+        if (ev.type === 'hillclimb') {
+          reached = metric > 0 && metric <= need;
+          curText = metric > 0 ? formatShortTime(metric) : '—';
+        } else if (ev.type === 'speed') {
+          reached = metric >= need;
+          curText = metric > 0 ? `${metric.toFixed(0)}` : '—';
+        } else {
+          reached = metric >= need;
+          curText = fmtInt(metric);
+        }
+        row.classList.toggle('reached', reached);
+        const cur = row.querySelector('.tr-cur');
+        if (cur.textContent !== curText) cur.textContent = curText;
+      });
+    } else {
+      const rows = dom.targets.querySelectorAll('.target-row');
+      const place = race.phase === 'finished' ? (race.playerRank || 4) : livePlayerRank();
+      const txt = place ? `P${place}` : '—';
+      rows.forEach((row) => {
+        const t = row.dataset.tier;
+        const reached = t === 'gold' ? place === 1 : t === 'silver' ? place <= 3 : true;
+        row.classList.toggle('reached', reached && (race.phase === 'finished' || t === 'bronze'));
+        const cur = row.querySelector('.tr-cur');
+        if (cur.textContent !== txt) cur.textContent = txt;
+      });
+    }
+  }
+
+  // Leaderboard
+  if (race.rivals) {
+    const racers = [{ name: 'YOU', isPlayer: true, color: 0x4ad9ff, dist: race.playerDist, finished: race.phase === 'finished', finishTime: race.playerFinishTime }];
+    for (const r of race.rivals) racers.push({ name: r.name, isPlayer: false, color: r.color, dist: r.dist, finished: r.finished, finishTime: r.finishTime });
+    const prog = (x) => x.finished ? race.ed.totalLen + 100000 - x.finishTime : x.dist;
+    racers.sort((a, b) => prog(b) - prog(a));
+    const leaderProg = prog(racers[0]);
+    dom.leaderboard.innerHTML = racers.map((x, i) => {
+      let right;
+      if (x.finished) right = formatTime(x.finishTime);
+      else if (i === 0) right = 'LEADER';
+      else right = `+${Math.max(1, Math.round(leaderProg - prog(x)))}m`;
+      const hex = '#' + x.color.toString(16).padStart(6, '0');
+      return `<div class="lb-row${x.isPlayer ? ' me' : ''}"><span class="lb-pos">${i + 1}</span><i class="lb-dot" style="background:${hex}"></i><span class="lb-name">${x.name}</span><span class="lb-gap">${right}</span></div>`;
+    }).join('');
+  }
+}
+
+function livePlayerRank() {
+  if (!race || !race.rivals) return race && race.playerRank ? race.playerRank : 1;
+  let ahead = 0;
+  for (const r of race.rivals) {
+    if (r.finished) ahead++;
+    else if (r.dist > race.playerDist) ahead++;
+  }
+  return 1 + ahead;
+}
+
+// ---------------------------------------------------------------------------
+// Minimap (HUD)
+// ---------------------------------------------------------------------------
+const miniCtx = dom.minimap.getContext('2d');
+const MINI = { size: 440, radius: 210, scale: 0.6 };
+function drawMinimap() {
+  const ctx = miniCtx, S = MINI.size, cx = S / 2, cy = S / 2, R = MINI.radius, sc = MINI.scale;
+  const p = player.physics;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, S, S);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, TAU);
+  ctx.clip();
+
+  // backdrop
+  const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, R);
+  g.addColorStop(0, 'rgba(22,36,60,0.96)');
+  g.addColorStop(1, 'rgba(7,14,28,0.96)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+
+  ctx.translate(cx, cy);
+  ctx.scale(sc, sc);
+  ctx.translate(-p.x, -p.z);
+  const viewR = R / sc + 20;
+
+  // fields
+  for (const f of FIELDS) {
+    if (Math.abs(f.x - p.x) > viewR + f.w || Math.abs(f.z - p.z) > viewR + f.d) continue;
+    ctx.save();
+    ctx.translate(f.x, f.z);
+    ctx.rotate(-f.rot);
+    ctx.fillStyle = f.type === 'lavender' ? 'rgba(150,110,235,0.24)' : f.type === 'vineyard' ? 'rgba(130,170,80,0.22)' : 'rgba(240,200,70,0.22)';
+    ctx.fillRect(-f.w / 2, -f.d / 2, f.w, f.d);
+    ctx.restore();
+  }
+  // lake
+  ctx.beginPath();
+  ctx.arc(WORLD.lake.x, WORLD.lake.z, WORLD.lake.radius, 0, TAU);
+  ctx.fillStyle = 'rgba(70,150,200,0.35)';
+  ctx.fill();
+
+  // roads
+  const routes = ROADS;
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  for (const def of routes) {
+    const r = world.routes[def.id];
+    // cull quickly
+    const closeEnough = Math.hypot(def.closed ? 0 : 0, 0) === 0;
+    ctx.beginPath();
+    const n = r.count;
+    for (let i = 0; i <= n; i += 2) {
+      const idx = i % n;
+      const pt = r.points[idx];
+      if (i === 0) ctx.moveTo(pt.x, pt.z); else ctx.lineTo(pt.x, pt.z);
+    }
+    if (def.closed) ctx.closePath();
+    ctx.strokeStyle = 'rgba(6,10,18,0.95)';
+    ctx.lineWidth = (def.width + 3) / sc * 0.95;
+    ctx.stroke();
+    ctx.strokeStyle = def.surface === 'gravel' ? '#b49d78' : '#e2d3b3';
+    ctx.lineWidth = def.width / sc * 0.62;
+    ctx.stroke();
+  }
+
+  // active event route highlight
+  if (race) {
+    const ev = race.ev, ed = race.ed;
+    ctx.beginPath();
+    const pts = ed.aiPath.pts;
+    for (let i = 0; i < pts.length; i += 2) {
+      if (i === 0) ctx.moveTo(pts[i].x, pts[i].z); else ctx.lineTo(pts[i].x, pts[i].z);
+    }
+    if (ed.aiPath.closed) ctx.closePath();
+    ctx.strokeStyle = ev.accent;
+    ctx.lineWidth = 5 / sc;
+    ctx.globalAlpha = 0.85;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // event pins
+  for (const ev of EVENTS) {
+    const info = world.eventStartInfo[ev.id];
+    const dx = info.x - p.x, dz = info.z - p.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > viewR) {
+      // clamp to ring
+      const k = (viewR * 0.86) / dist;
+      const px = p.x + dx * k, pz = p.z + dz * k;
+      ctx.beginPath();
+      ctx.arc(px, pz, 9 / sc, 0, TAU);
+      ctx.fillStyle = ev.accent + '88';
+      ctx.fill();
+      continue;
+    }
+    if (race && race.ev.id === ev.id) continue;
+    const rad = 15 / sc;
+    ctx.beginPath();
+    ctx.arc(info.x, info.z, rad, 0, TAU);
+    ctx.fillStyle = ev.accent;
+    ctx.shadowColor = ev.accent;
+    ctx.shadowBlur = 12;
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(8,12,22,0.9)';
+    ctx.lineWidth = 3 / sc;
+    ctx.stroke();
+    ctx.fillStyle = '#0a1020';
+    ctx.font = `800 ${18 / sc * 1.3}px Manrope, sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const letter = ev.type === 'hillclimb' ? '▲' : ev.type === 'speed' ? '»' : ev.type === 'drift' ? '◇' : ev.type === 'circuit' ? '○' : '➤';
+    ctx.fillText(letter, info.x, info.z + 1 / sc);
+  }
+
+  // rivals
+  if (race && race.rivals) {
+    for (const r of race.rivals) {
+      const s = samplePath(race.ed.aiPath, Math.max(0, r.dist), r.lateral);
+      if (Math.hypot(s.x - p.x, s.z - p.z) > viewR) continue;
+      ctx.beginPath();
+      ctx.arc(s.x, s.z, 11 / sc, 0, TAU);
+      ctx.fillStyle = '#' + r.color.toString(16).padStart(6, '0');
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+      ctx.lineWidth = 2 / sc;
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // player arrow (centered, rotated to heading)
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(Math.PI - p.yaw);
+  ctx.beginPath();
+  ctx.moveTo(0, -17); ctx.lineTo(11, 12); ctx.lineTo(0, 6); ctx.lineTo(-11, 12); ctx.closePath();
+  ctx.fillStyle = '#4ad9ff';
+  ctx.shadowColor = '#4ad9ff'; ctx.shadowBlur = 14;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.5; ctx.stroke();
+  ctx.restore();
+
+  // subtle inner ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, R - 3, 0, TAU);
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+// ---------------------------------------------------------------------------
+// Full-screen event map
+// ---------------------------------------------------------------------------
+const mapState = { open: false, selected: EVENTS[0].id, pins: [], transform: null, dpr: 1, w: 0, h: 0, pausedGame: false, returnToResults: false, lastDraw: 0 };
+const mapCtx = dom.mapCanvas.getContext('2d');
+
+function buildEventListStatic() {
+  dom.eventList.innerHTML = EVENTS.map((ev) => {
+    const sub = ev.type === 'circuit' ? `${ev.laps} laps · ${ev.carClass}`
+      : ev.type === 'drift' ? `${ev.duration}s · ${ev.carClass}`
+      : ev.type === 'hillclimb' ? `${ev.carClass} · ${ev.targets ? 'Gold ' + formatShortTime(ev.targets.gold) : ''}`
+      : ev.type === 'speed' ? `${ev.carClass} · Gold ${ev.targets.gold} km/h`
+      : `${ev.carClass} · Sprint`;
+    return `<button class="ev-card" data-id="${ev.id}" style="--accent:${ev.accent}">
+      <span class="ev-ico">${EVENT_ICONS[ev.icon] || ''}</span>
+      <span class="ev-body"><span class="ev-tag">${ev.tag}</span><b>${ev.name}</b><small>${sub}</small></span>
+      <span class="ev-arrow"><svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+    </button>`;
+  }).join('');
+}
+
+function renderEventList() {
+  for (const el of dom.eventList.children) el.classList.toggle('selected', el.dataset.id === mapState.selected);
+}
+
+function eventTargetsLabel(ev) {
+  if (!ev.targets) return '';
+  const fmt = (v) => ev.type === 'speed' ? `${v} km/h` : ev.type === 'hillclimb' ? formatShortTime(v) : `${formatScore(v)} pts`;
+  return ['gold', 'silver', 'bronze'].map((t) =>
+    `<div class="ed-target ${t}"><i></i><span>${t.toUpperCase()}</span><b>${fmt(ev.targets[t])}</b></div>`
+  ).join('');
+}
+
+function renderEventDetail() {
+  const ev = EVENTS.find((e) => e.id === mapState.selected) || EVENTS[0];
+  const ed = game.eventData[ev.id];
+  const distKm = ((ev.type === 'circuit' ? ed.sliceLen * ev.laps : ed.sliceLen) / 1000).toFixed(1);
+  dom.eventDetail.style.setProperty('--accent', ev.accent);
+  dom.eventDetail.innerHTML = `
+    <div class="ed-top">
+      <span class="ed-icon">${EVENT_ICONS[ev.icon] || ''}</span>
+      <div><div class="ed-tag">${ev.tag}</div><h3>${ev.name}</h3></div>
+    </div>
+    <p class="ed-desc">${ev.desc}</p>
+    <div class="ed-meta">
+      <div><small>CLASS</small><b>${ev.carClass}</b></div>
+      <div><small>ROUTE</small><b>${distKm} km</b></div>
+      <div><small>REWARD</small><b>${fmtInt(ev.reward)} CR</b></div>
+    </div>
+    ${ev.targets ? `<div class="ed-targets-head">MEDAL TARGETS</div><div class="ed-targets">${eventTargetsLabel(ev)}</div>` : `<div class="ed-targets-head">GRID</div><div class="ed-grid-note">${ev.rivals} rivals · ${ev.type === 'circuit' ? ev.laps + ' laps' : 'point to point'} · finish on the podium for the full reward</div>`}
+    <div class="ed-route-name"><i></i>${ed.route.name}</div>
+    <button class="btn-primary ed-enter" id="ed-enter"><span>Enter Event</span><svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12h12m-5-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+  `;
+  const btn = document.getElementById('ed-enter');
+  if (btn) btn.addEventListener('click', () => { unlockAudio(); audio.click(); enterEventFromMap(ev.id); });
+}
+
+function selectMapEvent(id) {
+  mapState.selected = id;
+  renderEventList();
+  renderEventDetail();
+  drawFullMap();
 }
 
 function openMap() {
-  if (mode === 'map' || mode === 'results' || mode === 'menu') return;
-  mapReturnMode = mode;
-  if (mode === 'paused') ui.hidePause();
-  mode = 'map';
-  input.clear();
-  const reg = regionAt(car.x, car.z);
-  ui.openMap({
-    playerPos: { x: car.x, z: car.z }, playerYaw: car.yaw, regionId: reg.id,
-    activeRace: race.active && race.phase !== 'idle',
-  });
-}
-
-function closeMap() {
-  if (mode !== 'map') return;
-  ui.closeMap();
-  if (mapReturnMode === 'paused') {
-    mode = 'paused';
-    ui.showPause(race.active && race.phase !== 'finished' && race.phase !== 'idle');
+  if (mapState.open) return;
+  mapState.open = true;
+  if (game.mode === 'results') {
+    mapState.returnToResults = true;
+    show(dom.resultsOverlay, false);
   } else {
-    mode = mapReturnMode === 'racing' ? 'racing' : 'driving';
+    mapState.returnToResults = false;
   }
-  mapReturnMode = null;
-  input.clear();
+  if (game.mode === 'event') {
+    mapState.pausedGame = true;
+    game.paused = true;
+  }
+  // default to the nearest event when roaming
+  if (game.mode === 'free' && game.nearestEvent) mapState.selected = game.nearestEvent.ev.id;
+  show(dom.mapOverlay, true);
+  renderEventList();
+  renderEventDetail();
+  requestAnimationFrame(() => { sizeMapCanvas(); drawFullMap(); });
 }
 
-function handleMapAction(action, item) {
-  if (!item || mode !== 'map') return;
-  if (race.active && race.phase !== 'idle') return;
-  if (action === 'start') {
-    if (ui.isUnlocked(item) && !traps.includes(item)) {
-      ui.closeMap(); mapReturnMode = null;
-      ui.hidePause();
-      mode = 'driving';
-      startRace(item);
-    }
-    return;
-  }
-  if (action === 'travel') {
-    ui.closeMap(); mapReturnMode = null;
-    ui.hidePause();
-    teleportTo(item.startPos.x, item.startPos.z, item.startPos.yaw);
-    mode = 'driving';
-    resetDrift();
-    input.clear();
-    const reg = regionAt(car.x, car.z);
-    lastRegionId = reg.id; regionCooldown = 4;
-    ui.toast(`<b>FAST TRAVEL</b> · ${item.name}`, { icon: '➤', duration: 2800 });
-  }
-}
-
-function teleportTo(x, z, yaw) {
-  car.reset(x, z, yaw);
-  car.driftChain = 0;
-  cameraSnap = true;
-  trapCooldown = 1.5;
-}
-
-function recoverToRoad() {
-  if (!(mode === 'driving' || mode === 'racing')) return;
-  if (mode === 'racing' && race.active && race.phase !== 'racing') return;
-  const nr = roads.nearestRoad(car.x, car.z);
-  let s = nr ? nr.sample : null;
-  if (!s) {
-    let bd = Infinity;
-    for (const smp of roads.samples) {
-      const d = (smp.x - car.x) ** 2 + (smp.z - car.z) ** 2;
-      if (d < bd) { bd = d; s = smp; }
+function closeMap(restoreResults = true, silent = false) {
+  if (!mapState.open) return;
+  mapState.open = false;
+  show(dom.mapOverlay, false);
+  if (mapState.pausedGame) {
+    mapState.pausedGame = false;
+    if (game.mode === 'event' && race && race.phase !== 'finished' && !document.querySelector('#pause-overlay:not(.hidden)')) {
+      game.paused = false;
     }
   }
-  if (!s) return;
-  const yaw = Math.atan2(s.tx, s.tz);
-  car.reset(s.x, s.z, yaw);
-  cameraSnap = true;
-  ui.showRespawn();
-  input.clear();
+  if (restoreResults && mapState.returnToResults && game.mode === 'results') {
+    show(dom.resultsOverlay, true);
+  }
+  mapState.returnToResults = false;
+  if (!silent) audio.click();
 }
 
-function toggleCamera() {
-  if (!(mode === 'driving' || mode === 'racing' || mode === 'paused')) return;
-  cameraMode = cameraMode === 0 ? 1 : 0;
-  cameraSnap = true;
+function enterEventFromMap(id) {
+  mapState.returnToResults = false;
+  closeMap(false, true);
+  show(dom.resultsOverlay, false);
+  if (game.mode === 'menu') startGame();
+  if (game.mode === 'results' || (race && race.phase === 'finished')) {
+    // clean current race before retrying a new one
+    continueDriving();
+  }
+  if (game.paused) { game.paused = false; show(dom.pauseOverlay, false); }
+  startEvent(id);
 }
 
-function startRace(event) {
-  if (starting || mode === 'menu' || mode === 'map') return;
-  if (!ui.isUnlocked(event)) {
-    ui.toast(`<b>LOCKED</b> · complete ${event.unlock} events to unlock ${event.name}`, { icon: '🔒', duration: 3200 });
+function sizeMapCanvas() {
+  const wrap = dom.mapWrap;
+  const rect = wrap.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  mapState.dpr = dpr;
+  mapState.w = Math.max(200, rect.width);
+  mapState.h = Math.max(200, rect.height);
+  dom.mapCanvas.width = Math.round(mapState.w * dpr);
+  dom.mapCanvas.height = Math.round(mapState.h * dpr);
+  dom.mapCanvas.style.width = mapState.w + 'px';
+  dom.mapCanvas.style.height = mapState.h + 'px';
+}
+
+const MAP_BOUNDS = { minX: -730, maxX: 790, minZ: -930, maxZ: 690 };
+function mapTransform() {
+  const W = mapState.w, H = mapState.h;
+  const pad = 34;
+  const bw = MAP_BOUNDS.maxX - MAP_BOUNDS.minX, bh = MAP_BOUNDS.maxZ - MAP_BOUNDS.minZ;
+  const sx = (W - pad * 2) / bw, sy = (H - pad * 2) / bh;
+  const sc = Math.min(sx, sy);
+  const ox = (W - bw * sc) / 2 - MAP_BOUNDS.minX * sc;
+  const oy = (H - bh * sc) / 2 - MAP_BOUNDS.minZ * sc;
+  return { sc, ox, oy };
+}
+
+function drawFullMap() {
+  if (!mapState.open || !mapState.w) return;
+  const ctx = mapCtx, dpr = mapState.dpr, W = mapState.w, H = mapState.h;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  const { sc, ox, oy } = mapTransform();
+  mapState.transform = { sc, ox, oy };
+  const X = (x) => ox + x * sc, Z = (z) => oy + z * sc;
+
+  // background
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, '#0a1324'); bg.addColorStop(0.55, '#0e1c31'); bg.addColorStop(1, '#0a1426');
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+
+  // subtle grid
+  ctx.strokeStyle = 'rgba(120,160,220,0.055)'; ctx.lineWidth = 1;
+  for (let x = -600; x <= 800; x += 200) { ctx.beginPath(); ctx.moveTo(X(x), Z(MAP_BOUNDS.minZ)); ctx.lineTo(X(x), Z(MAP_BOUNDS.maxZ)); ctx.stroke(); }
+  for (let z = -800; z <= 600; z += 200) { ctx.beginPath(); ctx.moveTo(X(MAP_BOUNDS.minX), Z(z)); ctx.lineTo(X(MAP_BOUNDS.maxX), Z(z)); ctx.stroke(); }
+
+  // terrain blobs
+  const blob = (x, z, r, color) => {
+    const g = ctx.createRadialGradient(X(x), Z(z), 0, X(x), Z(z), r * sc);
+    g.addColorStop(0, color); g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(X(x), Z(z), r * sc, 0, TAU); ctx.fill();
+  };
+  blob(-15, 28, 330, 'rgba(70,120,100,0.18)');
+  blob(-350, 62, 260, 'rgba(140,100,230,0.2)');
+  blob(306, 48, 240, 'rgba(120,160,60,0.16)');
+  blob(30, -760, 330, 'rgba(120,130,150,0.2)');
+  blob(-312, -352, 160, 'rgba(200,160,90,0.16)');
+  // contour rings for the mountain
+  ctx.strokeStyle = 'rgba(160,180,210,0.12)'; ctx.lineWidth = 1.2;
+  for (let i = 0; i < 4; i++) {
+    ctx.beginPath();
+    ctx.ellipse(X(30), Z(-760), (110 + i * 70) * sc, (80 + i * 48) * sc, -0.12, 0, TAU);
+    ctx.stroke();
+  }
+
+  // lake
+  ctx.beginPath(); ctx.arc(X(WORLD.lake.x), Z(WORLD.lake.z), WORLD.lake.radius * sc, 0, TAU);
+  ctx.fillStyle = 'rgba(50,130,180,0.5)'; ctx.fill();
+  ctx.strokeStyle = 'rgba(130,210,255,0.55)'; ctx.lineWidth = 1.5; ctx.stroke();
+
+  // fields
+  for (const f of FIELDS) {
+    ctx.save();
+    ctx.translate(X(f.x), Z(f.z));
+    ctx.rotate(-f.rot);
+    ctx.fillStyle = f.type === 'lavender' ? 'rgba(150,110,235,0.34)' : f.type === 'vineyard' ? 'rgba(130,175,75,0.3)' : 'rgba(240,200,70,0.3)';
+    ctx.strokeStyle = f.type === 'lavender' ? 'rgba(180,140,255,0.65)' : f.type === 'vineyard' ? 'rgba(160,210,100,0.6)' : 'rgba(255,220,100,0.65)';
+    ctx.lineWidth = 1.2;
+    const w = f.w * sc, d = f.d * sc;
+    ctx.beginPath(); ctx.roundRect(-w / 2, -d / 2, w, d, 6); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.font = '700 10px Manrope, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(f.type === 'lavender' ? 'LAVENDER' : f.type === 'vineyard' ? 'VINEYARD' : 'SUNFLOWERS', 0, 0);
+    ctx.restore();
+  }
+
+  // village block hint
+  {
+    const v = WORLD.village;
+    ctx.beginPath(); ctx.arc(X(v.x), Z(v.z), v.radius * sc, 0, TAU);
+    ctx.fillStyle = 'rgba(240,190,130,0.12)'; ctx.fill();
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = 'rgba(240,200,150,0.4)'; ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  // roads
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  for (const def of ROADS) {
+    const r = world.routes[def.id];
+    ctx.beginPath();
+    for (let i = 0; i < r.count; i++) {
+      const pt = r.points[i];
+      if (i === 0) ctx.moveTo(X(pt.x), Z(pt.z)); else ctx.lineTo(X(pt.x), Z(pt.z));
+    }
+    if (def.closed) ctx.closePath();
+    ctx.strokeStyle = 'rgba(5,9,17,0.95)';
+    ctx.lineWidth = Math.max(8, def.width * sc * 1.3);
+    ctx.stroke();
+    ctx.strokeStyle = def.surface === 'gravel' ? '#c2a982' : '#eddcc0';
+    ctx.lineWidth = Math.max(4.5, def.width * sc * 0.78);
+    ctx.stroke();
+  }
+  // selected event route highlight
+  const selEv = EVENTS.find((e) => e.id === mapState.selected);
+  if (selEv) {
+    const ed = game.eventData[selEv.id];
+    const pts = ed.aiPath.pts;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      if (i === 0) ctx.moveTo(X(pts[i].x), Z(pts[i].z)); else ctx.lineTo(X(pts[i].x), Z(pts[i].z));
+    }
+    if (ed.aiPath.closed) ctx.closePath();
+    ctx.strokeStyle = selEv.accent;
+    ctx.lineWidth = 3.2; ctx.globalAlpha = 0.92;
+    ctx.setLineDash([10, 7]);
+    ctx.shadowColor = selEv.accent; ctx.shadowBlur = 10;
+    ctx.stroke();
+    ctx.setLineDash([]); ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+  }
+
+  // region labels
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  const label = (text, x, z, col = 'rgba(255,255,255,0.42)', size = 10.5, weight = 800, dy = 0) => {
+    ctx.font = `${weight} ${size}px Manrope, sans-serif`;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(6,11,20,0.75)';
+    ctx.strokeText(text, X(x), Z(z) + dy);
+    ctx.fillStyle = col;
+    ctx.fillText(text, X(x), Z(z) + dy);
+  };
+  for (const r of REGION_NAMES) {
+    const dy = r.name === 'Festival de la Lumière' ? 30 : r.name === 'Château d’Aurore' ? -26 : r.name === 'Lumière-sur-Vallée' ? 24 : r.name === 'Lac des Reflets' ? 22 : 0;
+    label(r.name.toUpperCase(), r.x, r.z, 'rgba(255,255,255,0.5)', 10, 800, dy);
+  }
+
+  // event pins
+  mapState.pins = [];
+  for (const ev of EVENTS) {
+    const info = world.eventStartInfo[ev.id];
+    const px = X(info.x), pz = Z(info.z);
+    mapState.pins.push({ id: ev.id, x: px, y: pz });
+    const selected = mapState.selected === ev.id;
+    if (selected) {
+      ctx.beginPath(); ctx.arc(px, pz, 23, 0, TAU);
+      ctx.strokeStyle = ev.accent; ctx.lineWidth = 2; ctx.globalAlpha = 0.7; ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    ctx.beginPath(); ctx.arc(px, pz, selected ? 16 : 13, 0, TAU);
+    ctx.fillStyle = ev.accent;
+    ctx.shadowColor = ev.accent; ctx.shadowBlur = selected ? 20 : 10;
+    ctx.fill(); ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#0a1020'; ctx.lineWidth = 2.5; ctx.stroke();
+    ctx.fillStyle = '#0a1020';
+    ctx.font = '800 13px Manrope, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const letter = ev.type === 'hillclimb' ? '▲' : ev.type === 'speed' ? '»' : ev.type === 'drift' ? '◇' : ev.type === 'circuit' ? '○' : '➤';
+    ctx.fillText(letter, px, pz + 1);
+    // label
+    const tw = ctx.measureText(ev.name).width;
+    ctx.font = `800 ${selected ? 12 : 11}px Manrope, sans-serif`;
+    const lw = ctx.measureText(ev.name.toUpperCase()).width + 14;
+    let ly = pz + 31;
+    if (ly > H - 26) ly = pz - 31;
+    ctx.fillStyle = selected ? 'rgba(8,14,28,0.92)' : 'rgba(8,14,28,0.7)';
+    ctx.beginPath(); ctx.roundRect(px - lw / 2, ly - 10, lw, 20, 6); ctx.fill();
+    ctx.strokeStyle = selected ? ev.accent : 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1.2; ctx.stroke();
+    ctx.fillStyle = selected ? '#fff' : 'rgba(255,255,255,0.82)';
+    ctx.fillText(ev.name.toUpperCase(), px, ly + 0.5);
+    void tw;
+  }
+
+  // player marker
+  {
+    const p = player.physics;
+    const px = X(p.x), pz = Z(p.z);
+    ctx.save();
+    ctx.translate(px, pz);
+    ctx.rotate(Math.PI - p.yaw);
+    ctx.beginPath();
+    ctx.moveTo(0, -12); ctx.lineTo(8, 8); ctx.lineTo(0, 4); ctx.lineTo(-8, 8); ctx.closePath();
+    ctx.fillStyle = '#ffffff'; ctx.shadowColor = '#4ad9ff'; ctx.shadowBlur = 14; ctx.fill(); ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#0a1020'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.restore();
+    ctx.font = '800 10px Manrope, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#9fe4ff';
+    ctx.strokeStyle = 'rgba(6,11,20,0.85)'; ctx.lineWidth = 3;
+    const ty = pz - 20;
+    ctx.strokeText('YOU', px, ty); ctx.fillText('YOU', px, ty);
+  }
+}
+
+function onMapClick(e) {
+  const rect = dom.mapCanvas.getBoundingClientRect();
+  const x = e.clientX - rect.left, y = e.clientY - rect.top;
+  let best = null;
+  for (const pin of mapState.pins) {
+    const d = Math.hypot(pin.x - x, pin.y - y);
+    if (d < 26 && (!best || d < best.d)) best = { id: pin.id, d };
+  }
+  if (best) {
+    selectMapEvent(best.id);
+    audio.click();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pause
+// ---------------------------------------------------------------------------
+function openPause() {
+  if (game.paused || game.mode === 'menu' || game.mode === 'results' || mapState.open) return;
+  game.paused = true;
+  const inEvent = game.mode === 'event' && race && race.phase !== 'finished';
+  dom.restartBtn.disabled = !inEvent;
+  dom.restartBtn.style.display = inEvent ? '' : 'none';
+  dom.quitBtn.style.display = inEvent ? '' : 'none';
+  show(dom.pauseOverlay, true);
+  audio.beep(440, 0.08, 0.06, 'triangle');
+}
+function closePause() {
+  if (!game.paused) return;
+  game.paused = false;
+  show(dom.pauseOverlay, false);
+}
+function togglePause() {
+  if (game.paused) closePause(); else openPause();
+}
+function restartFromPause() {
+  if (!race) return;
+  const id = race.ev.id;
+  game.paused = false;
+  show(dom.pauseOverlay, false);
+  startEvent(id);
+}
+function quitFromPause() {
+  game.paused = false;
+  show(dom.pauseOverlay, false);
+  exitToFestival();
+}
+
+// ---------------------------------------------------------------------------
+// Input bindings
+// ---------------------------------------------------------------------------
+function bindUI(renderer, camera) {
+  activeCamera = camera;
+
+  // global gesture unlock
+  const unlock = () => { unlockAudio(); window.removeEventListener('pointerdown', unlock); window.removeEventListener('keydown', unlock); };
+  window.addEventListener('pointerdown', unlock);
+  window.addEventListener('keydown', unlock);
+
+  window.addEventListener('keydown', (e) => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
+    if (e.repeat) return;
+    input.keys.add(e.code);
+
+    // Global toggles
+    if (e.code === 'KeyV') { toggleMute(); return; }
+    if (e.code === 'KeyM') {
+      if (mapState.open) closeMap(); else if (!game.paused) openMap();
+      return;
+    }
+    if (e.code === 'Escape') {
+      if (mapState.open) { closeMap(); return; }
+      if (game.mode === 'menu') return;
+      if (game.mode === 'results') { continueDriving(); return; }
+      togglePause();
+      return;
+    }
+    if (game.paused || mapState.open) return;
+
+    if (game.mode === 'menu') {
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') startGame();
+      return;
+    }
+    if (e.code === 'KeyC') {
+      cam.mode = (cam.mode + 1) % camModes.length;
+      cam.snap = true;
+      toast(`Camera · ${camModes[cam.mode].name}`, '', '#4ad9ff', 1200);
+      audio.click();
+      return;
+    }
+    if (e.code === 'KeyR') { resetToRoad(); return; }
+    if (e.code === 'KeyE' && game.mode === 'free' && game.nearestEvent) {
+      if (game.nearestEvent.dist < 19) { unlockAudio(); startEvent(game.nearestEvent.ev.id); }
+    }
+  });
+
+  window.addEventListener('keyup', (e) => input.keys.delete(e.code));
+  window.addEventListener('blur', () => { input.keys.clear(); clearTouch(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { input.keys.clear(); clearTouch(); } });
+
+  // Touch controls
+  const bindHold = (el, key) => {
+    if (!el) return;
+    const down = (e) => { e.preventDefault(); input.touch[key] = true; el.classList.add('pressed'); unlockAudio(); try { el.setPointerCapture(e.pointerId); } catch (err) {} };
+    const up = (e) => { input.touch[key] = false; el.classList.remove('pressed'); };
+    el.addEventListener('pointerdown', down);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('lostpointercapture', up);
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+  };
+  bindHold(dom.touchLeft, 'left');
+  bindHold(dom.touchRight, 'right');
+  bindHold(dom.touchThrottle, 'throttle');
+  bindHold(dom.touchBrake, 'brake');
+  bindHold(dom.touchHandbrake, 'handbrake');
+
+  // Buttons
+  dom.startBtn.addEventListener('click', () => { startGame(); });
+  dom.menuMapBtn.addEventListener('click', () => { unlockAudio(); audio.click(); openMap(); });
+  dom.mapBtn.addEventListener('click', () => { if (mapState.open) closeMap(); else openMap(); });
+  dom.audioBtn.addEventListener('click', toggleMute);
+  dom.mapClose.addEventListener('click', () => closeMap());
+  dom.mapOverlay.addEventListener('pointerdown', (e) => { if (e.target === dom.mapOverlay) closeMap(); });
+  dom.mapCanvas.addEventListener('click', onMapClick);
+  dom.eventList.addEventListener('click', (e) => {
+    const card = e.target.closest('.ev-card');
+    if (!card) return;
+    unlockAudio(); audio.click();
+    selectMapEvent(card.dataset.id);
+  });
+  dom.eventList.addEventListener('dblclick', (e) => {
+    const card = e.target.closest('.ev-card');
+    if (card) enterEventFromMap(card.dataset.id);
+  });
+  dom.nextEvent.addEventListener('click', () => {
+    if (game.mode !== 'free' || game.paused) return;
+    openMap();
+    if (game.nearestEvent) selectMapEvent(game.nearestEvent.ev.id);
+    audio.click();
+  });
+
+  dom.resumeBtn.addEventListener('click', closePause);
+  dom.restartBtn.addEventListener('click', restartFromPause);
+  dom.pauseMapBtn.addEventListener('click', () => {
+    show(dom.pauseOverlay, false);
+    game.paused = false;
+    openMap();
+  });
+  dom.quitBtn.addEventListener('click', quitFromPause);
+
+  dom.resultContinue.addEventListener('click', () => { continueDriving(); audio.click(); });
+  dom.resultRetry.addEventListener('click', () => { retryEvent(); });
+  dom.resultMap.addEventListener('click', () => { audio.click(); openMap(); });
+
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', () => setTimeout(onResize, 150));
+}
+
+function clearTouch() {
+  for (const k of Object.keys(input.touch)) input.touch[k] = false;
+  for (const el of [dom.touchLeft, dom.touchRight, dom.touchThrottle, dom.touchBrake, dom.touchHandbrake]) el && el.classList.remove('pressed');
+}
+
+function toggleMute() {
+  unlockAudio();
+  audio.setMuted(!audio.muted);
+  dom.audioBtn.classList.toggle('muted', audio.muted);
+  dom.audioBtn.setAttribute('aria-pressed', String(audio.muted));
+  if (!audio.muted) audio.click();
+}
+
+function onResize() {
+  if (!activeCamera) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  activeCamera.aspect = w / h;
+  activeCamera.updateProjectionMatrix();
+  if (composer) { composer.setSize(w, h); }
+  if (mapState.open) { sizeMapCanvas(); drawFullMap(); }
+}
+
+// ---------------------------------------------------------------------------
+// Main update + render loop
+// ---------------------------------------------------------------------------
+let lastFrame = performance.now();
+let accumulator = 0; // unused (substeps handled per frame)
+let mapRedrawAcc = 0;
+let menuSampleShown = false;
+
+function updateFrame(dt) {
+  const t = game.time;
+  game.time += dt;
+  // world ambience
+  world.update(dt, t, activeCamera, _tmpV.set(player.physics.x, terrainHeight(player.physics.x, player.physics.z) + 0.8, player.physics.z));
+
+  // event marker animation
+  let mi = 0;
+  for (const ev of EVENTS) {
+    const m = world.eventMarkers[ev.id];
+    if (!m) continue;
+    const active = race && race.ev.id === ev.id;
+    const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + mi * 1.3);
+    m.beam.material.opacity = active ? 0.1 : 0.45 + pulse * 0.25;
+    m.ring.material.opacity = active ? 0.25 : 0.55 + pulse * 0.35;
+    m.ring.scale.setScalar(1 + pulse * 0.06);
+    m.ring.rotation.z = t * 0.25 + mi;
+    m.label.position.y = 7.6 + Math.sin(t * 1.4 + mi) * 0.15;
+    m.label.material.opacity = active ? 0.15 : 0.96;
+    mi++;
+  }
+
+  if (game.paused) { updateCameraWhilePaused(dt); return; }
+
+  if (game.mode === 'menu') {
+    updateMenuCamera(dt);
+    player.sync(dt, true);
+    updateParticles(dt);
     return;
   }
-  if (race.active) disposeRace();
-  pendingToasts = [];
-  starting = true;
-  input.clear();
-  resetDrift();
-  interactTarget = null;
-  ui.setInteract(null);
-  fadeDo(() => {
-    mode = 'racing';
-    currentEvent = event;
-    cameraMode = 0;
-    cameraSnap = true;
-    lastRegionId = regionAt(event.startPos.x, event.startPos.z).id;
-    regionCooldown = 99;
-    trapCooldown = 2;
-    event.marker?.setVisible(false);
-    race.start(event);
-    starting = false;
+
+  if (game.mode === 'free') {
+    const surface = updatePlayerPhysics(dt);
+    updateSkillChain(dt, surface);
+    updateChaseCamera(dt, true);
+    spawnPlayerSmoke(dt, surface);
+    updateParticles(dt);
+    return;
+  }
+
+  if (game.mode === 'event' && race) {
+    if (race.phase === 'countdown') {
+      updateRaceCountdown(dt);
+      // engine revs on the grid without moving
+      const p = player.physics;
+      p.throttle = damp(p.throttle, _inp.throttle, 10, dt);
+      p.rpm = damp(p.rpm, 950 + _inp.throttle * 3200, 6, dt);
+      updateChaseCamera(dt, false);
+      updateParticles(dt);
+      return;
+    }
+    if (race.phase === 'racing') {
+      race.raceTime += dt;
+      if (race.goT > 0) { race.goT -= dt; if (race.goT <= 0) hideCountdown(); }
+      const surface = updatePlayerPhysics(dt);
+      race.topSpeed = Math.max(race.topSpeed, player.physics.speed * 3.6);
+      updateRaceProgress();
+      updateDriftEvent(dt);
+      updateRivals(dt);
+      spawnPlayerSmoke(dt, surface);
+      updateParticles(dt);
+      updateChaseCamera(dt, true);
+
+      // finish checks
+      if (race.ev.type === 'drift') {
+        if (race.raceTime >= race.ev.duration) finishRace();
+      } else if (race.playerDist >= race.ed.totalLen - 0.5) {
+        finishRace();
+      }
+      return;
+    }
+    if (race.phase === 'finished') {
+      if (race.goT > 0) { race.goT -= dt; if (race.goT <= 0) hideCountdown(); }
+      updateFinishCoast(dt);
+      updateRivals(dt);
+      updateParticles(dt);
+      updateChaseCamera(dt, false);
+      race.finishDelay -= dt;
+      if (race.finishDelay <= 0 && !race.resultsShown) showResults();
+      return;
+    }
+  }
+
+  if (game.mode === 'results') {
+    updateFinishCoast(dt);
+    updateParticles(dt);
+    updateChaseCamera(dt, false);
+    return;
+  }
+}
+
+function updateCameraWhilePaused(dt) {
+  // keep the scene alive but static; only apply camera transform
+  if (activeCamera) {
+    activeCamera.position.copy(cam.pos);
+    activeCamera.lookAt(cam.look);
+  }
+}
+
+const _coastInp = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
+function updateFinishCoast(dt) {
+  // let the car roll to a gentle stop while the result card appears
+  _coastInp.brake = clamp(player.physics.vLong / 14, 0, 0.55);
+  _coastInp.steer = 0;
+  const steps = Math.max(1, Math.ceil(dt / (1 / 120)));
+  const h = dt / steps;
+  for (let i = 0; i < steps; i++) stepPlayer(h, _coastInp);
+  player.sync(dt);
+}
+
+function updateDriftEvent(dt) {
+  if (!race || race.ev.type !== 'drift' || race.phase !== 'racing') return;
+  const p = player.physics;
+  const drifting = p.drifting && p.speed > 6.5;
+  if (drifting) {
+    race.driftStreak += dt;
+    race.driftGrace = 1.1;
+    race.driftCombo = Math.min(4, 1 + Math.floor(race.driftStreak / 2.4) * 0.5);
+    race.driftScore += dt * 200 * (0.55 + p.driftIntensity * 1.3) * race.driftCombo;
+  } else if (race.driftGrace > 0) {
+    race.driftGrace -= dt;
+    if (race.driftGrace <= 0) { race.driftStreak = 0; race.driftCombo = 1; }
+  }
+}
+
+let smokeTimeAcc = 0;
+function spawnPlayerSmoke(dt, surface) {
+  const p = player.physics;
+  const offroad = surface && !surface.onRoad ? clamp(p.speed / 14, 0, 1) : 0;
+  const drift = p.tireSmoke;
+  const strength = clamp(drift * 1.1 + offroad * 0.55, 0, 1.2);
+  if (strength < 0.12) { smokeTimeAcc = 0; return; }
+  smokeTimeAcc += dt;
+  const interval = drift > 0.3 ? 0.028 : 0.06;
+  const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
+  const lx = Math.cos(p.yaw), lz = -Math.sin(p.yaw);
+  const groundY = terrainHeight(p.x, p.z);
+  while (smokeTimeAcc > interval) {
+    smokeTimeAcc -= interval;
+    const side = Math.random() < 0.5 ? -1 : 1;
+    const bx = p.x - fx * 1.45 + lx * side * 0.86;
+    const bz = p.z - fz * 1.45 + lz * side * 0.86;
+    const color = drift > 0.3 ? 0xefe9dd : (surface && surface.type === 'lavender' ? 0xb9a3e0 : 0xc8ad7e);
+    emitSmoke(bx, groundY + 0.22, bz, p.vx - fx * 4 + (Math.random() - 0.5) * 2, p.vz - fz * 4 + (Math.random() - 0.5) * 2, color, Math.min(1, strength));
+  }
+}
+
+function updateAudio() {
+  if (!audio.ready) return;
+  const p = player.physics;
+  const active = !game.paused && !mapState.open && (game.mode === 'free' || (game.mode === 'event' && race && race.phase !== 'countdown'));
+  const offroad = p.surface && p.surface.onRoad === false ? clamp(p.speed / 16, 0, 1) : 0;
+  audio.update({
+    rpm: p.rpm, throttle: p.throttle, speed: p.speed, screech: p.screech || 0, offroad,
+    active, gear: p.gear,
   });
 }
 
-function disposeRace() {
-  if (!race) return;
-  race.event?.marker?.setVisible(true);
-  race.dispose();
-  ui.setEventCardVisible(false);
-  ui.hideCountdown();
-}
+function frame(now) {
+  requestAnimationFrame(frame);
+  if (!game.ready) return;
+  let dt = (now - lastFrame) / 1000;
+  lastFrame = now;
+  if (!(dt > 0)) dt = 1 / 60;
+  dt = Math.min(dt, 0.05);
 
-function handleFinish(result) {
-  const ev = result.event;
-  const prev = progress.events[ev.id];
-  result.isBest = !prev || result.time < prev.best;
-  result.best = result.isBest ? result.time : prev.best;
+  updateFrame(dt);
+  updateHud(dt);
+  updateAudio();
+  drawMinimap();
 
-  const beforeDone = ui.completedCount();
-  progress.credits += result.credits;
-  const xpBefore = progress.xp;
-  progress.events[ev.id] = {
-    best: result.best, pos: result.place,
-    stars: Math.max(result.stars, prev?.stars || 0),
-  };
-  const afterDone = ui.completedCount();
-
-  // XP + level-up handling
-  progress.xp += result.xp;
-  saveProgress();
-  ui.syncProfile();
-  ui.setSaveHint();
-
-  const lvlBefore = 1 + Math.floor(xpBefore / 1000);
-  const lvlAfter = 1 + Math.floor(progress.xp / 1000);
-
-  if (ev.id === 'finale') {
-    if (afterDone >= events.length) {
-      pendingToasts.push({ html: '<b>FESTIVAL CHAMPION</b> · every Driving Horizons event conquered', opts: { icon: '🏆', cls: 'best', duration: 5600 } });
-    }
-  } else if (beforeDone < 3 && afterDone >= 3) {
-    pendingToasts.push({ html: '<b>FESTIVAL MILESTONE</b> · Route des Grandes Alpes unlocked', opts: { icon: '★', cls: 'best', duration: 5000 } });
-  }
-  if (lvlAfter > lvlBefore) {
-    pendingToasts.push({ html: `<b>LEVEL ${lvlAfter}</b> · the festival is taking notice`, opts: { icon: '↑', cls: 'green', duration: 4200 } });
+  if (mapState.open) {
+    mapRedrawAcc += dt;
+    if (mapRedrawAcc > 0.2) { mapRedrawAcc = 0; drawFullMap(); }
   }
 
-  resetDrift();
-  audio.updateEngine({ active: false, rpm: 900, throttle: 0, speed: 0, gear: 1 });
-  audio.finish(result.place === 1);
-  input.clear();
-  interactTarget = null;
-  ui.setInteract(null);
-  mode = 'results';
-  ui.showResults(result, prev?.best ?? null);
+  if (composer) composer.render();
+  else if (activeCamera) rendererRef && rendererRef.render(scene, activeCamera);
+}
+let rendererRef = null;
+
+function startLoops(renderer, scn, camera) {
+  rendererRef = renderer;
+  activeCamera = camera;
+  lastFrame = performance.now();
+  // prime HUD values
+  updateCredits();
+  dom.region.textContent = regionAt(player.physics.x, player.physics.z);
+  requestAnimationFrame(frame);
+
+  // First render immediately so the menu shot is warm
+  composer.render();
 }
 
-function flushPendingToasts() {
-  const list = pendingToasts;
-  pendingToasts = [];
-  list.forEach((t, i) => setTimeout(() => ui.toast(t.html, t.opts), 350 + i * 800));
-}
-
-function resultsContinue() {
-  if (mode !== 'results') return;
-  ui.hideResults();
-  disposeRace();
-  mode = 'driving';
-  input.clear();
-  resetDrift();
-  cameraSnap = true;
-  regionCooldown = 6;
-  offfsetsAfterRace();
-  flushPendingToasts();
-}
-
-function offfsetsAfterRace() {
-  // Refresh location label silently so crossing the finish line never triggers
-  // a stale region intro; the next genuine region change still gets announced.
-  lastRegionId = regionAt(car.x, car.z).id;
-  currentEvent = null;
-}
-
-function resultsRetry() {
-  if (mode !== 'results' || !race.event) return;
-  const ev = race.event;
-  ui.hideResults();
-  disposeRace();
-  mode = 'driving';
-  startRace(ev);
-}
-
-function resultsMap() {
-  if (mode !== 'results') return;
-  const evId = race.event?.id;
-  ui.hideResults();
-  disposeRace();
-  mode = 'driving';
-  resetDrift();
-  input.clear();
-  pendingToasts = [];
-  openMap();
-  if (evId) ui.selectMapItem(evId);
-}
-
-function restartCurrentEvent() {
-  if (mode !== 'paused' || !race.event || !race.active) return;
-  const ev = race.event;
-  ui.hidePause();
-  ui.hideCountdown();
-  disposeRace();
-  mode = 'driving';
-  pendingToasts = [];
-  startRace(ev);
-}
-
-// ===========================================================================
-// Audio toggles
-// ===========================================================================
-function toggleSound() {
-  progress.sound = !progress.sound;
-  audio.start();
-  audio.setMuted(!progress.sound);
-  ui.setToggles(progress.music, progress.sound);
-  saveProgress();
-  if (progress.sound) audio.click();
-  ui.toast(`<b>SOUND</b> · ${progress.sound ? 'ON' : 'MUTED'}`, { icon: progress.sound ? '♪' : '×', duration: 1800 });
-}
-
-function toggleMusic() {
-  progress.music = !progress.music;
-  audio.start();
-  audio.setMusic(progress.music);
-  ui.setToggles(progress.music, progress.sound);
-  saveProgress();
-  ui.toast(`<b>MUSIC</b> · ${progress.music ? 'ON' : 'OFF'}`, { icon: '♫', duration: 1800 });
-}
-
-// ===========================================================================
-// Keyboard / touch actions
-// ===========================================================================
-function handleAction(code) {
-  if (!ready) return;
-  switch (code) {
-    case 'Enter':
-      if (mode === 'menu') startGame();
-      else if (mode === 'driving' && interactTarget) tryInteract();
-      else if (mode === 'results') resultsContinue();
-      else if (mode === 'paused') resumeGame();
-      break;
-    case 'KeyE':
-      if (mode === 'driving' && interactTarget) tryInteract();
-      break;
-    case 'Escape':
-      if (mode === 'map') closeMap();
-      else if (mode === 'paused') resumeGame();
-      else if (mode === 'driving' || mode === 'racing') pauseGame();
-      break;
-    case 'KeyP':
-      if (mode === 'paused') resumeGame();
-      else if (mode === 'driving' || mode === 'racing') pauseGame();
-      break;
-    case 'KeyM':
-    case 'Tab':
-      if (mode === 'map') closeMap();
-      else if (mode === 'driving' || mode === 'racing' || mode === 'paused') openMap();
-      break;
-    case 'KeyR':
-      if (mode === 'driving' || mode === 'racing') recoverToRoad();
-      break;
-    case 'KeyC':
-      toggleCamera();
-      break;
-  }
-}
-
-function tryInteract() {
-  if (!interactTarget) return;
-  const ev = interactTarget;
-  if (!ui.isUnlocked(ev)) {
-    ui.toast(`<b>LOCKED</b> · complete ${ev.unlock} events to unlock ${ev.name}`, { icon: '🔒', duration: 3200 });
-    audio.click();
-    return;
-  }
-  startRace(ev);
-}
+// Kick everything off
+boot();
