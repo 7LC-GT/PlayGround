@@ -1,9 +1,9 @@
 // Driving Horizons: France — main runtime, game loop, UI and event systems.
-import '@fontsource/bebas-neue/400.css';
-import '@fontsource/manrope/400.css';
-import '@fontsource/manrope/600.css';
-import '@fontsource/manrope/700.css';
-import '@fontsource/manrope/800.css';
+import '@fontsource/bebas-neue/latin-400.css';
+import '@fontsource/manrope/latin-400.css';
+import '@fontsource/manrope/latin-600.css';
+import '@fontsource/manrope/latin-700.css';
+import '@fontsource/manrope/latin-800.css';
 import './styles.css';
 
 import * as THREE from 'three';
@@ -23,6 +23,7 @@ import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
 import { clamp, lerp, damp, angleDiff, formatTime, formatShortTime, formatScore, TAU } from './utils.js';
 
 const $ = (id) => document.getElementById(id);
+const COARSE = typeof window.matchMedia === 'function' && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
 const show = (el, on) => el && el.classList.toggle('hidden', !on);
 const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
 
@@ -57,7 +58,7 @@ const dom = {
   nextEvent: $('next-event'), neDist: $('ne-dist'), neIcon: $('ne-icon'), neName: $('ne-name'), neTag: $('ne-tag'), neArrow: $('ne-arrow'),
   skillMult: $('skill-mult'), skillScore: $('skill-score'), skillSub: $('skill-sub'), skillChain: $('skill-chain'),
   leaderboard: $('leaderboard'), targets: $('targets'),
-  minimap: $('minimap'), prompt: $('prompt'), promptEvent: $('prompt-event'), countdown: $('countdown'), toasts: $('toasts'),
+  minimap: $('minimap'), prompt: $('prompt'), promptEvent: $('prompt-event'), promptKey: $('prompt-key'), countdown: $('countdown'), toasts: $('toasts'),
   audioBtn: $('audio-btn'), mapBtn: $('map-btn'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'),
   weatherChip: $('weather-chip'), weatherIcon: $('weather-icon'), weatherName: $('weather-name'), weatherNext: $('weather-next'),
   mapOverlay: $('map-overlay'), mapClose: $('map-close'), eventList: $('event-list'), mapCanvas: $('map-canvas'),
@@ -798,6 +799,7 @@ function currentRaceMetric() {
 function showResults() {
   if (!race || race.resultsShown) return;
   race.resultsShown = true;
+  armGhostGuard(clearTouch());
   const ev = race.ev;
   game.mode = 'results';
   game.paused = false;
@@ -930,7 +932,21 @@ function startGame() {
   cam.yaw = player.physics.yaw;
   cam.snap = true;
   skill.active = false;
-  toast('Bienvenue en Vallée de Lumière', 'Free roam · rival racers are cruising the valley · drive to a glowing event marker and press E', '#ffd24a', 4600);
+  toast(
+    'Bienvenue en Vallée de Lumière',
+    COARSE
+      ? 'Free roam · drive to a glowing event marker and tap Enter, or open the map to pick a race'
+      : 'Free roam · rival racers are cruising the valley · drive to a glowing event marker and press E',
+    '#ffd24a', 4600,
+  );
+}
+
+function enterNearestEvent() {
+  if (game.mode !== 'free' || game.paused || mapState.open) return;
+  if (game.nearestEvent && game.nearestEvent.dist < 19) {
+    unlockAudio();
+    startEvent(game.nearestEvent.ev.id);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1431,6 +1447,7 @@ function selectMapEvent(id) {
 
 function openMap() {
   if (mapState.open) return;
+  armGhostGuard(clearTouch());
   mapState.open = true;
   if (game.mode === 'results') {
     mapState.returnToResults = true;
@@ -1438,9 +1455,12 @@ function openMap() {
   } else {
     mapState.returnToResults = false;
   }
-  if (game.mode === 'event') {
-    mapState.pausedGame = true;
-    game.paused = true;
+  mapState.pausedGame = false;
+  if (game.mode === 'event' || game.mode === 'free') {
+    if (!game.paused) {
+      mapState.pausedGame = true;
+      game.paused = true;
+    }
   }
   // default to the nearest event when roaming
   if (game.mode === 'free' && game.nearestEvent) mapState.selected = game.nearestEvent.ev.id;
@@ -1456,7 +1476,7 @@ function closeMap(restoreResults = true, silent = false) {
   show(dom.mapOverlay, false);
   if (mapState.pausedGame) {
     mapState.pausedGame = false;
-    if (game.mode === 'event' && race && race.phase !== 'finished' && !document.querySelector('#pause-overlay:not(.hidden)')) {
+    if ((game.mode === 'event' || game.mode === 'free') && !document.querySelector('#pause-overlay:not(.hidden)')) {
       game.paused = false;
     }
   }
@@ -1717,6 +1737,7 @@ function onMapClick(e) {
 // ---------------------------------------------------------------------------
 function openPause() {
   if (game.paused || game.mode === 'menu' || game.mode === 'results' || mapState.open) return;
+  armGhostGuard(clearTouch());
   game.paused = true;
   const inEvent = game.mode === 'event' && race && race.phase !== 'finished';
   dom.restartBtn.disabled = !inEvent;
@@ -1789,9 +1810,7 @@ function bindUI(renderer, camera) {
       return;
     }
     if (e.code === 'KeyR') { resetToRoad(); return; }
-    if (e.code === 'KeyE' && game.mode === 'free' && game.nearestEvent) {
-      if (game.nearestEvent.dist < 19) { unlockAudio(); startEvent(game.nearestEvent.ev.id); }
-    }
+    if (e.code === 'KeyE') { enterNearestEvent(); return; }
   });
 
   window.addEventListener('keyup', (e) => input.keys.delete(e.code));
@@ -1815,7 +1834,18 @@ function bindUI(renderer, camera) {
   bindHold(dom.touchBrake, 'brake');
   bindHold(dom.touchHandbrake, 'handbrake');
 
+  // Swallow ghost interactions right after an overlay opens over a held touch.
+  for (const ov of [dom.mapOverlay, dom.pauseOverlay, dom.resultsOverlay]) {
+    for (const type of ['pointerdown', 'pointerup', 'click']) {
+      ov.addEventListener(type, (e) => {
+        if (performance.now() < ghostGuardUntil) { e.stopPropagation(); e.preventDefault(); }
+      }, true);
+    }
+  }
+
   // Buttons
+  if (COARSE && dom.promptKey) dom.promptKey.textContent = 'GO';
+  dom.prompt.addEventListener('click', enterNearestEvent);
   dom.startBtn.addEventListener('click', () => { startGame(); });
   dom.menuMapBtn.addEventListener('click', () => { unlockAudio(); audio.click(); openMap(); });
   dom.mapBtn.addEventListener('click', () => { if (mapState.open) closeMap(); else openMap(); });
@@ -1858,8 +1888,31 @@ function bindUI(renderer, camera) {
 }
 
 function clearTouch() {
-  for (const k of Object.keys(input.touch)) input.touch[k] = false;
+  let wasHeld = false;
+  for (const k of Object.keys(input.touch)) {
+    if (input.touch[k]) wasHeld = true;
+    input.touch[k] = false;
+  }
   for (const el of [dom.touchLeft, dom.touchRight, dom.touchThrottle, dom.touchBrake, dom.touchHandbrake]) el && el.classList.remove('pressed');
+  return wasHeld;
+}
+
+// A finger held on a touch control when an overlay opens can otherwise fire a
+// ghost click on the freshly revealed screen when it lifts. If a control was
+// actually held, swallow pointer/click events on the overlays for a moment.
+let ghostGuardUntil = 0;
+function armGhostGuard(wasHeld) {
+  if (!wasHeld) return;
+  ghostGuardUntil = performance.now() + 450;
+  const release = () => {
+    ghostGuardUntil = Math.max(ghostGuardUntil, performance.now() + 220);
+    window.removeEventListener('pointerup', release, true);
+    window.removeEventListener('pointercancel', release, true);
+    window.removeEventListener('touchend', release, true);
+  };
+  window.addEventListener('pointerup', release, true);
+  window.addEventListener('pointercancel', release, true);
+  window.addEventListener('touchend', release, true);
 }
 
 function toggleMute() {
