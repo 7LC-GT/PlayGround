@@ -23,7 +23,10 @@ import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
 import { clamp, lerp, damp, angleDiff, formatTime, formatShortTime, formatScore, TAU } from './utils.js';
 
 const $ = (id) => document.getElementById(id);
-const COARSE = typeof window.matchMedia === 'function' && window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+const MQ = (q) => (typeof window.matchMedia === 'function' ? window.matchMedia(q).matches : false);
+const TOUCH_UI = MQ('(pointer: coarse)') || ((navigator.maxTouchPoints || 0) > 0 && MQ('(hover: none)'));
+const COARSE = TOUCH_UI;
+if (TOUCH_UI) document.documentElement.classList.add('touch-ui');
 const show = (el, on) => el && el.classList.toggle('hidden', !on);
 const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
 
@@ -1093,6 +1096,7 @@ function updateCredits() {
 
 function updateHud(dt) {
   updateWeatherChip(dt);
+  if (dom.hud.dataset.mode !== game.mode) dom.hud.dataset.mode = game.mode;
   const p = player.physics;
   const kmh = Math.max(0, Math.round(Math.abs(p.vLong) * 3.6));
   setText(dom.speed, 'speed', String(kmh));
@@ -1884,7 +1888,12 @@ function bindUI(renderer, camera) {
   dom.resultMap.addEventListener('click', () => { audio.click(); openMap(); });
 
   window.addEventListener('resize', onResize);
-  window.addEventListener('orientationchange', () => setTimeout(onResize, 150));
+  window.addEventListener('orientationchange', () => {
+    onResize();
+    setTimeout(onResize, 120);
+    setTimeout(onResize, 450);
+  });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', onResize);
 }
 
 function clearTouch() {
@@ -1923,13 +1932,22 @@ function toggleMute() {
   if (!audio.muted) audio.click();
 }
 
-function onResize() {
+let resizeRaf = 0;
+function applyViewportSize() {
   if (!activeCamera) return;
-  const w = window.innerWidth, h = window.innerHeight;
+  const w = Math.max(1, window.innerWidth), h = Math.max(1, window.innerHeight);
   activeCamera.aspect = w / h;
   activeCamera.updateProjectionMatrix();
-  if (composer) { composer.setSize(w, h); }
+  // Resize the drawing buffer and the canvas CSS box too: the composer alone
+  // would leave the canvas at its boot-time size after a rotation.
+  if (rendererRef) rendererRef.setSize(w, h);
+  if (composer) composer.setSize(w, h);
   if (mapState.open) { sizeMapCanvas(); drawFullMap(); }
+}
+function onResize() {
+  if (!activeCamera) return;
+  if (resizeRaf) cancelAnimationFrame(resizeRaf);
+  resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; applyViewportSize(); });
 }
 
 // ---------------------------------------------------------------------------
