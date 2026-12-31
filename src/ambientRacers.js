@@ -26,7 +26,7 @@ export class AmbientRacers {
       if (!route) continue;
       const v = new Vehicle(scene, {
         color: def.color, stripe: def.stripe, accent: def.accent,
-        plate: `DH ${310 + i * 41} · FR`, simple: true, isPlayer: false,
+        plate: `DH ${310 + i * 41} · FR`, model: 'nocturne-street', simple: true, isPlayer: false,
       });
       v.root.visible = false;
       v.root.traverse((o) => { if (o.isMesh) o.castShadow = false; });

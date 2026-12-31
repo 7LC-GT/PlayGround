@@ -185,7 +185,12 @@ export const EVENTS = [
 ];
 
 export const CAR_MODELS = {
-  player: { name: 'DH GT 512', color: 0x1747c8, stripe: 0xf4f1e8, accent: 0xe4372f },
+  player: {
+    name: '2017 Nocturne GT3',
+    model: 'nocturne-race',
+    color: 0x8a1322, stripe: 0xf4f1e8, accent: 0xd7b56d,
+    plate: 'NOCTURNE · FR',
+  },
 };
 
 export const REGION_NAMES = [

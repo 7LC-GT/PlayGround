@@ -32,7 +32,7 @@ export class TrafficCars {
       if (!route) continue;
       const v = new Vehicle(scene, {
         color: def.color, stripe: def.stripe, accent: def.accent,
-        plate: def.plate, simple: true, isPlayer: false,
+        plate: def.plate, model: 'nocturne-street', simple: true, isPlayer: false,
       });
       v.root.visible = false;
       v.root.traverse((o) => { if (o.isMesh) o.castShadow = false; });
@@ -165,7 +165,7 @@ export class TrafficCars {
       const lx = Math.cos(h), lz = -Math.sin(h);
       const relF = dx * fx + dz * fz;
       const relS = dx * lx + dz * lz;
-      const halfF = 4.55, halfS = 1.95;
+      const halfF = 2.45, halfS = 1.12;
       const penF = halfF - Math.abs(relF);
       const penS = halfS - Math.abs(relS);
       if (penF <= 0 || penS <= 0) continue;

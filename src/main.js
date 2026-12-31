@@ -14,6 +14,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 import { World } from './world.js';
 import { Vehicle } from './vehicle.js';
+import { preloadCarModels } from './carModel.js';
 import { GameAudio } from './audio.js';
 import { WeatherSystem } from './weather.js';
 import { AmbientRacers } from './ambientRacers.js';
@@ -199,10 +200,16 @@ async function boot() {
     if (progress) progress.style.width = '78%';
     await nextFrame();
 
+    // High-detail hero + traffic car assets
+    await preloadCarModels();
+
     // Player vehicle
     const pm = CAR_MODELS.player;
-    player = new Vehicle(scene, { color: pm.color, stripe: pm.stripe, accent: pm.accent, plate: 'DH 512 · FR', isPlayer: true });
-    player.yOffset = 0.13;
+    player = new Vehicle(scene, {
+      color: pm.color, stripe: pm.stripe, accent: pm.accent, plate: pm.plate,
+      model: pm.model, isPlayer: true,
+    });
+    player.yOffset = 0.02;
     ambientRacers = new AmbientRacers(scene, world);
     traffic = new TrafficCars(scene, world);
 

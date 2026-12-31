@@ -1,7 +1,100 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as TX from './textures.js';
+
+// ---------------------------------------------------------------------------
+// 2017 Nocturne GT3 — high-detail GLB assets (race + street variants).
+// The supplied 3DS Max car was converted to compact Meshopt GLBs at boot time
+// so every vehicle can share geometry while keeping its own paint + lamps.
+// ---------------------------------------------------------------------------
+const CAR_MODEL_FILES = {
+  'nocturne-race': 'models/nocturne-race.glb',
+  'nocturne-street': 'models/nocturne-street.glb',
+};
+const carTemplates = new Map();
+let carPreload = null;
+
+export function preloadCarModels() {
+  if (carPreload) return carPreload;
+  carPreload = (async () => {
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const base = import.meta.env.BASE_URL || '/';
+    const jobs = Object.entries(CAR_MODEL_FILES).map(async ([key, file]) => {
+      try {
+        const gltf = await loader.loadAsync(`${base}${file}`);
+        carTemplates.set(key, { scene: gltf.scene });
+      } catch (err) {
+        console.warn(`[Nocturne GT3] Could not load ${key}, using fallback model.`, err);
+      }
+    });
+    await Promise.all(jobs);
+  })();
+  return carPreload;
+}
+
+function createLoadedCarModel(template, opts = {}) {
+  const { color = 0x1747c8 } = opts;
+  const root = template.scene.clone(true);
+
+  // Per-vehicle materials: paint and lamp lenses are the only materials whose
+  // state changes at runtime, so share everything else with the template.
+  const baseMats = new Map();
+  template.scene.traverse((o) => {
+    if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
+  });
+  const paint = baseMats.get('Paint')?.clone() || new THREE.MeshPhysicalMaterial({ color, metalness: 0.72, roughness: 0.22, clearcoat: 1 });
+  paint.color.set(color);
+  const glass = baseMats.get('Glass') || new THREE.MeshPhysicalMaterial({ color: 0x0a1624, metalness: 0.55, roughness: 0.05 });
+  const headMat = baseMats.get('Headlight')?.clone() || new THREE.MeshStandardMaterial({ color: 0xe8f2ff, emissive: 0xcfe4ff });
+  const tailMat = baseMats.get('Taillight')?.clone() || new THREE.MeshStandardMaterial({ color: 0x6a0708, emissive: 0xff1a12 });
+  const amberMat = baseMats.get('Indicator')?.clone() || new THREE.MeshStandardMaterial({ color: 0xffa63a, emissive: 0xff7a1a });
+  headMat.emissiveIntensity = 5.2;
+  tailMat.emissiveIntensity = 2.8;
+  amberMat.emissiveIntensity = 1.7;
+  const accentMat = baseMats.get('Caliper') || paint;
+  // The converted car has no separate DRL / reverse lenses; keep the legacy
+  // material handles as inert stand-ins so all vehicle light logic works.
+  const drlMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.4 });
+  const reverseMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.4 });
+
+  const overrides = { Paint: paint, Headlight: headMat, Taillight: tailMat, Indicator: amberMat };
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const name = o.material?.name;
+    if (name && overrides[name]) o.material = overrides[name];
+    o.castShadow = true;
+    o.receiveShadow = false;
+    // Mirror-clear and other double-sided glass helps the cabin read better.
+    if (name === 'LightGlass' || name === 'Glass') o.renderOrder = 2;
+  });
+
+  const body = root.getObjectByName('Body') || root;
+  const wheels = [];
+  const wheelDefs = [
+    ['FL', true, -1], ['FR', true, 1], ['RL', false, -1], ['RR', false, 1],
+  ];
+  for (const [name, front, outer] of wheelDefs) {
+    const pivot = root.getObjectByName(`Wheel${name}`);
+    const spin = root.getObjectByName(`Wheel${name}_Spin`);
+    if (pivot && spin) wheels.push({ pivot, spin, outer, front });
+  }
+
+  return {
+    root, body, wheels,
+    mats: { paint, tailMat, reverseMat, headMat, drlMat, glass, accentMat, amberMat },
+    dims: { length: 4.68, width: 2.18, height: 1.12 },
+  };
+}
+
+export function createCarModel(opts = {}) {
+  const template = carTemplates.get(opts.model);
+  if (template) return createLoadedCarModel(template, opts);
+  return createFallbackCarModel(opts);
+}
 
 function R(w, h, d, r = 0.08, seg = 4) {
   return new RoundedBoxGeometry(w, h, d, seg, r);
@@ -68,7 +161,7 @@ function mergeGroupByMaterial(group) {
   }
 }
 
-export function createCarModel({ color = 0x1747c8, stripe = 0xf4f1e8, accent = 0xe4372f, plate = 'DH 512 · FR', simple = false } = {}) {
+function createFallbackCarModel({ color = 0x1747c8, stripe = 0xf4f1e8, accent = 0xe4372f, plate = 'DH 512 · FR', simple = false } = {}) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   body.position.y = 0.0;
