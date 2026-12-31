@@ -119,10 +119,10 @@ const cam = {
 };
 
 const settings = {
-  quality: 'high',
+  quality: 'medium',
   music: true,
-  hdr: true,
-  motion: true,
+  hdr: false,
+  motion: false,
 };
 try {
   const saved = JSON.parse(localStorage.getItem('horizons-settings') || '{}');
@@ -184,11 +184,17 @@ async function boot() {
     const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererName = (dbgInfo ? gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
     const softwareGL = /SwiftShader|llvmpipe|Software/i.test(rendererName);
-    const pixelRatio = softwareGL ? 1 : Math.min(window.devicePixelRatio || 1, TOUCH_UI ? 1.25 : 1.5);
-    renderer.setPixelRatio(pixelRatio);
+    const initialQuality = ['low', 'medium', 'high', 'ultra'].includes(settings.quality) ? settings.quality : 'medium';
+    const initialPixelRatio = softwareGL
+      ? 1
+      : initialQuality === 'ultra' ? 1.15
+      : initialQuality === 'high' ? 1
+      : initialQuality === 'medium' ? Math.min(window.devicePixelRatio || 1, 0.9)
+      : 0.72;
+    renderer.setPixelRatio(initialPixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = !softwareGL && initialQuality !== 'low';
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.02;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -1901,18 +1907,26 @@ function bindUI(renderer, camera) {
   const applySettings = () => {
     localStorage.setItem('horizons-settings', JSON.stringify(settings));
     if (audio.setMuted) audio.setMuted(!settings.music);
-    if (bloomPass) bloomPass.enabled = settings.hdr && !softwareRenderer;
-    if (composer) composer.enabled = settings.hdr && !softwareRenderer;
+
+    if (settings.quality !== 'low' && settings.quality !== 'medium' && settings.quality !== 'high' && settings.quality !== 'ultra') {
+      settings.quality = 'medium';
+    }
+    const hdrAllowed = settings.hdr && !softwareRenderer && settings.quality !== 'low';
+    if (bloomPass) bloomPass.enabled = hdrAllowed;
+    if (composer) composer.enabled = hdrAllowed;
+
     if (rendererRef) {
-      let pr = 1;
-      if (settings.quality === 'high') pr = Math.min(window.devicePixelRatio || 1, TOUCH_UI ? 1.25 : 1.5);
-      if (settings.quality === 'medium') pr = Math.min(window.devicePixelRatio || 1, TOUCH_UI ? 0.9 : 1.1);
-      if (settings.quality === 'low') pr = 0.72;
-      if (!softwareRenderer) {
-        rendererRef.setPixelRatio(pr);
-        rendererRef.setSize(window.innerWidth, window.innerHeight);
-        if (composer) { composer.setPixelRatio(pr); composer.setSize(window.innerWidth, window.innerHeight); }
-      }
+      let pr = softwareRenderer ? 1 : 0.9;
+      if (settings.quality === 'ultra') pr = softwareRenderer ? 1 : 1.15;
+      if (settings.quality === 'high') pr = softwareRenderer ? 1 : 1;
+      if (settings.quality === 'medium') pr = softwareRenderer ? 1 : Math.min(window.devicePixelRatio || 1, 0.9);
+      if (settings.quality === 'low') pr = softwareRenderer ? 0.72 : 0.72;
+
+      rendererRef.setPixelRatio(pr);
+      rendererRef.setSize(window.innerWidth, window.innerHeight);
+      rendererRef.shadowMap.enabled = !softwareRenderer && settings.quality !== 'low';
+      if (world && world.sun) world.sun.castShadow = !softwareRenderer && settings.quality !== 'low';
+      if (composer) { composer.setPixelRatio(pr); composer.setSize(window.innerWidth, window.innerHeight); }
     }
   };
   window.addEventListener('blur', () => { input.keys.clear(); clearTouch(); });
