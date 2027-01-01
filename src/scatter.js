@@ -168,9 +168,9 @@ export function buildScatter(world) {
   const broadTrunk = normalizeGeo(new THREE.CylinderGeometry(0.25, 0.42, 3.6, 6).translate(0, 1.8, 0));
   const shrubGeo = normalizeGeo(new THREE.IcosahedronGeometry(0.95, 0).scale(1.15, 0.72, 1.1).translate(0, 0.55, 0));
 
-  const foliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.94, metalness: 0.0, envMapIntensity: 0.3 });
-  const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4f3b29, roughness: 0.95 });
-  const shrubMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1.0 });
+  const foliageMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4f3b29 });
+  const shrubMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
 
   const posY = (it) => terrainHeight(it.x, it.z);
   const treeMatrix = (it, v, s, e, m, q, yOff = 0) => {
@@ -179,17 +179,44 @@ export function buildScatter(world) {
     s.set(it.s, it.s * (it.yScale || 1), it.s);
     m.compose(v, q, s);
   };
+  const lowTier = world.isSoftware || world.quality === 'low';
+  const treeRadius = lowTier ? 185 : world.quality === 'ultra' ? 300 : world.quality === 'high' ? 265 : 235;
+  const shrubRadius = lowTier ? 105 : world.quality === 'ultra' ? 185 : 150;
+
   const makeScatterMesh = (geo, mat, items, matrix, colors) => {
     const mesh = instanced(geo, mat, items, matrix, colors);
-    // Instanced meshes stay in the scene. Per-camera distance updates below
-    // reduce the instance buffer prefix instead of removing or duplicating content.
+    // Instances are packed into the front of the instance buffers every
+    // update. Only items inside the camera radius / view cone stay in the
+    // prefix, so draw calls, vertex work and shadow-map work all shrink while
+    // every original instance remains in the world (no content is deleted).
     mesh.frustumCulled = false;
-    mesh.visibleRadius = 235;
+    mesh.visibleRadius = treeRadius;
     mesh.userData.scatterItems = items;
     mesh.userData.scatterMatrix = matrix;
     mesh.userData.scatterColors = colors;
-    mesh.count = items.length;
     mesh.userData.allCount = items.length;
+    const baseMatrices = new Float32Array(mesh.instanceMatrix.array);
+    const baseColors = mesh.instanceColor ? new Float32Array(mesh.instanceColor.array) : null;
+    mesh.userData.scatterCull = {
+      n: items.length,
+      baseMatrices,
+      baseColors,
+      order: [],
+      d2: new Float32Array(items.length),
+      shadowCount: items.length,
+      savedCount: items.length,
+      lastX: Infinity, lastY: Infinity, lastZ: Infinity,
+      lastFx: NaN, lastFz: NaN, lastRx: NaN, lastRz: NaN,
+    };
+    // Shadow pass uses the same distance-sorted prefix: only instances close
+    // enough to touch the player-following shadow map are submitted.
+    mesh.onBeforeShadow = function () {
+      this.userData.scatterCull.savedCount = this.count;
+      this.count = this.userData.scatterCull.shadowCount;
+    };
+    mesh.onAfterShadow = function () {
+      this.count = this.userData.scatterCull.savedCount;
+    };
     world.scatterMeshes.push(mesh);
     return mesh;
   };
@@ -205,8 +232,76 @@ export function buildScatter(world) {
   // Shrubs (no shadows for perf)
   const shrubsMesh = makeScatterMesh(shrubGeo, shrubMat, shrubs, treeMatrix, (it) => new THREE.Color(shrubColors[Math.floor(rng() * shrubColors.length)]));
   shrubsMesh.castShadow = false;
-  shrubsMesh.visibleRadius = 150;
+  shrubsMesh.visibleRadius = shrubRadius;
+  shrubsMesh.userData.isShrub = true;
   world.scene.add(shrubsMesh);
 
   world.treeCount = cypress.length + broad.length;
+}
+
+// Distance + view-cone culling for instanced scatter. Items are sorted by
+// camera distance so the same prefix also services the shadow pass.
+export function updateScatterCulling(meshes, camera, dt = 0) {
+  if (!meshes || !camera) return;
+  camera.updateMatrixWorld();
+  const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z;
+  const m = camera.matrixWorld.elements;
+  const fx = -m[8], fy = -m[9], fz = -m[10];
+  const rx = m[0], ry = m[1], rz = m[2];
+  const SHADOW_R2 = 58 * 58;
+  for (const mesh of meshes) {
+    const c = mesh.userData.scatterCull;
+    if (!c) continue;
+    const moved = Math.abs(cx - c.lastX) + Math.abs(cy - c.lastY) + Math.abs(cz - c.lastZ) > 1.1;
+    const turned = Math.abs(fx - c.lastFx) + Math.abs(fz - c.lastFz) + Math.abs(rx - c.lastRx) + Math.abs(rz - c.lastRz) > 0.006;
+    if (!moved && !turned && Number.isFinite(c.lastX)) continue;
+    c.lastX = cx; c.lastY = cy; c.lastZ = cz;
+    c.lastFx = fx; c.lastFz = fz; c.lastRx = rx; c.lastRz = rz;
+
+    const radius = mesh.visibleRadius || 235;
+    const r2 = radius * radius;
+    const bm = c.baseMatrices;
+    const d2arr = c.d2;
+    const order = c.order;
+    order.length = 0;
+    for (let i = 0; i < c.n; i++) {
+      const o = i * 16;
+      const dx = bm[o + 12] - cx;
+      const dy = bm[o + 13] - cy;
+      const dz = bm[o + 14] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > r2) continue;
+      // Anything near enough for the shadow map is always kept, even behind
+      // the camera, so shadows never lose nearby casters.
+      if (d2 > SHADOW_R2) {
+        const fw = dx * fx + dy * fy + dz * fz;
+        if (fw < -14) continue;
+        const side = dx * rx + dy * ry + dz * rz;
+        if (Math.abs(side) > fw * 1.3 + 18) continue;
+      }
+      d2arr[i] = d2;
+      order.push(i);
+    }
+    order.sort((a, b) => d2arr[a] - d2arr[b]);
+    const out = order.length;
+    let shadowCount = 0;
+    while (shadowCount < out && d2arr[order[shadowCount]] <= SHADOW_R2) shadowCount++;
+
+    const target = mesh.instanceMatrix.array;
+    const bc = c.baseColors;
+    const tc = mesh.instanceColor ? mesh.instanceColor.array : null;
+    for (let k = 0; k < out; k++) {
+      const src = order[k] * 16;
+      const dst = k * 16;
+      for (let j = 0; j < 16; j++) target[dst + j] = bm[src + j];
+      if (bc && tc) {
+        const cs = order[k] * 3, cd = k * 3;
+        tc[cd] = bc[cs]; tc[cd + 1] = bc[cs + 1]; tc[cd + 2] = bc[cs + 2];
+      }
+    }
+    mesh.count = out;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor && bc) mesh.instanceColor.needsUpdate = true;
+    c.shadowCount = shadowCount;
+  }
 }

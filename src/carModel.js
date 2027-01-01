@@ -16,6 +16,36 @@ const CAR_MODEL_FILES = {
 };
 const carTemplates = new Map();
 let carPreload = null;
+let lowSpecCars = false;
+
+// Software rasterisers (and very weak GPUs) cannot afford full PBR/clearcoat
+// fragment + vertex work for the hero car. Keep the same geometry, colours,
+// textures and emissive lamps, but swap the heavy physical materials for
+// lambert/phong equivalents. Real GPUs keep the full PBR path.
+export function setLowSpecCars(on) { lowSpecCars = !!on; }
+
+function toCheapCarMaterial(mat) {
+  if (!mat || (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial)) return mat;
+  const name = mat.name || '';
+  const common = {
+    color: mat.color, map: mat.map || null, transparent: !!mat.transparent,
+    opacity: mat.opacity, side: mat.side, vertexColors: !!mat.vertexColors,
+    emissive: mat.emissive, emissiveIntensity: mat.emissiveIntensity,
+    emissiveMap: mat.emissiveMap || null, alphaTest: mat.alphaTest || 0,
+  };
+  let cheap;
+  const glossy = /Paint|Glass|Rim|Tyre|BodyOpaque|WheelSpin/i.test(name);
+  if (glossy) {
+    cheap = new THREE.MeshPhongMaterial({
+      ...common, shininess: /Paint|Glass/i.test(name) ? 90 : 42,
+      specular: new THREE.Color(/Paint/i.test(name) ? 0x8a8a8a : 0x3a3a3a),
+    });
+  } else {
+    cheap = new THREE.MeshLambertMaterial(common);
+  }
+  cheap.name = name;
+  return cheap;
+}
 
 // ---------------------------------------------------------------------------
 // Template compaction
@@ -259,26 +289,40 @@ function createLoadedCarModel(template, opts = {}) {
   template.scene.traverse((o) => {
     if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
   });
-  const paint = baseMats.get('Paint')?.clone() || new THREE.MeshPhysicalMaterial({ color, metalness: 0.72, roughness: 0.22, clearcoat: 1 });
+  const fit = (m) => (lowSpecCars ? toCheapCarMaterial(m) : m);
+  let paint = baseMats.get('Paint')?.clone() || new THREE.MeshPhysicalMaterial({ color, metalness: 0.72, roughness: 0.22, clearcoat: 1 });
+  if (lowSpecCars) paint = toCheapCarMaterial(paint);
   paint.color.set(color);
-  const glass = baseMats.get('Glass') || new THREE.MeshPhysicalMaterial({ color: 0x0a1624, metalness: 0.55, roughness: 0.05 });
-  const headMat = baseMats.get('Headlight')?.clone() || new THREE.MeshStandardMaterial({ color: 0xe8f2ff, emissive: 0xcfe4ff });
-  const tailMat = baseMats.get('Taillight')?.clone() || new THREE.MeshStandardMaterial({ color: 0x6a0708, emissive: 0xff1a12 });
-  const amberMat = baseMats.get('Indicator')?.clone() || new THREE.MeshStandardMaterial({ color: 0xffa63a, emissive: 0xff7a1a });
+  const glass = fit(baseMats.get('Glass') || new THREE.MeshPhysicalMaterial({ color: 0x0a1624, metalness: 0.55, roughness: 0.05 }));
+  const headMat = fit(baseMats.get('Headlight')?.clone() || new THREE.MeshStandardMaterial({ color: 0xe8f2ff, emissive: 0xcfe4ff }));
+  const tailMat = fit(baseMats.get('Taillight')?.clone() || new THREE.MeshStandardMaterial({ color: 0x6a0708, emissive: 0xff1a12 }));
+  const amberMat = fit(baseMats.get('Indicator')?.clone() || new THREE.MeshStandardMaterial({ color: 0xffa63a, emissive: 0xff7a1a }));
   headMat.emissiveIntensity = 5.2;
   tailMat.emissiveIntensity = 2.8;
   amberMat.emissiveIntensity = 1.7;
-  const accentMat = baseMats.get('Caliper') || paint;
+  const accentMat = fit(baseMats.get('Caliper') || paint);
   // The converted car has no separate DRL / reverse lenses; keep the legacy
   // material handles as inert stand-ins so all vehicle light logic works.
   const drlMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.4 });
   const reverseMat = new THREE.MeshStandardMaterial({ color: 0x000000, roughness: 0.4 });
 
   const overrides = { Paint: paint, Headlight: headMat, Taillight: tailMat, Indicator: amberMat };
+  const cheapCache = new Map();
+  if (lowSpecCars && baseMats.has('Glass')) cheapCache.set(baseMats.get('Glass'), glass);
   root.traverse((o) => {
     if (!o.isMesh) return;
     const name = o.material?.name;
     if (name && overrides[name]) o.material = overrides[name];
+    else if (lowSpecCars && o.material) {
+      let cm = cheapCache.get(o.material);
+      if (cm === undefined) {
+        // Shared template materials must be cloned per vehicle before swap so
+        // runtime light/paint updates never leak across cars.
+        cm = baseMats.has(name) ? toCheapCarMaterial(o.material.clone ? o.material.clone() : o.material) : toCheapCarMaterial(o.material);
+        cheapCache.set(o.material, cm);
+      }
+      o.material = cm;
+    }
     o.castShadow = o.userData.castShadow !== undefined ? o.userData.castShadow : true;
     o.receiveShadow = false;
     // Mirror-clear and other double-sided glass helps the cabin read better.
@@ -309,6 +353,110 @@ export function createCarModel(opts = {}) {
   const template = carTemplates.get(opts.model);
   if (template) return createLoadedCarModel(template, opts);
   return createFallbackCarModel(opts);
+}
+
+// ---------------------------------------------------------------------------
+// Low-detail vehicle proxy (~340 triangles, 3 draw calls) used for distant
+// traffic and ambient rivals. It keeps the silhouette, paint colour, glass and
+// glowing lamps of the full car while cutting ~15.8k triangles and 8 draw
+// calls per background vehicle. Cars swap to the full template up close.
+// ---------------------------------------------------------------------------
+let lodBodyMaterial = null;
+function getLodBodyMaterial() {
+  if (!lodBodyMaterial) {
+    lodBodyMaterial = lowSpecCars
+      ? new THREE.MeshLambertMaterial({ vertexColors: true })
+      : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.24, envMapIntensity: 0.75 });
+  }
+  return lodBodyMaterial;
+}
+
+export function createCarLodProxy({ color = 0x1747c8, stripe = 0xf4f1e8 } = {}) {
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  root.add(body);
+
+  const paintCol = new THREE.Color(color);
+  const stripeCol = new THREE.Color(stripe);
+  const darkCol = new THREE.Color(0x121419);
+  const glassCol = new THREE.Color(0x0b1724);
+  const geos = [];
+  const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
+  const _s = new THREE.Vector3(1, 1, 1), _m = new THREE.Matrix4();
+  const addBody = (geo, x, y, z, col, rx = 0, ry = 0, rz = 0) => {
+    let g = geo.index ? geo.toNonIndexed() : geo;
+    if (g !== geo) geo.dispose();
+    if (g.attributes.uv) g.deleteAttribute('uv');
+    const count = g.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) { colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b; }
+    g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    _e.set(rx, ry, rz); _q.setFromEuler(_e); _v.set(x, y, z);
+    _m.compose(_v, _q, _s);
+    g.applyMatrix4(_m);
+    geos.push(g);
+  };
+
+  // Coupe silhouette
+  addBody(new THREE.BoxGeometry(1.88, 0.46, 4.36), 0, 0.6, 0, paintCol);
+  addBody(new THREE.BoxGeometry(1.78, 0.22, 1.45), 0, 0.84, 1.4, paintCol);
+  addBody(new THREE.BoxGeometry(1.82, 0.22, 1.25), 0, 0.86, -1.55, paintCol);
+  addBody(new THREE.BoxGeometry(1.52, 0.42, 1.9), 0, 1.1, -0.3, glassCol);
+  addBody(new THREE.BoxGeometry(1.4, 0.09, 1.35), 0, 1.33, -0.42, paintCol);
+  // Aero / trim
+  addBody(new THREE.BoxGeometry(0.07, 0.15, 2.4), 0.95, 0.36, 0, darkCol);
+  addBody(new THREE.BoxGeometry(0.07, 0.15, 2.4), -0.95, 0.36, 0, darkCol);
+  addBody(new THREE.BoxGeometry(1.86, 0.08, 0.42), 0, 0.32, 2.12, darkCol);
+  addBody(new THREE.BoxGeometry(1.76, 0.2, 0.28), 0, 0.38, -2.12, darkCol);
+  addBody(new THREE.BoxGeometry(1.66, 0.06, 0.32), 0, 1.07, -2.14, darkCol);
+  addBody(new THREE.BoxGeometry(1.6, 0.1, 0.08), 0, 0.86, -2.2, darkCol);
+  // Racing stripes
+  addBody(new THREE.BoxGeometry(0.44, 0.025, 1.42), 0, 0.962, 1.4, stripeCol);
+  addBody(new THREE.BoxGeometry(0.44, 0.022, 1.3), 0, 1.386, -0.42, stripeCol);
+  addBody(new THREE.BoxGeometry(0.44, 0.025, 1.2), 0, 0.982, -1.55, stripeCol);
+  // Wheels
+  const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.28, 10, 1);
+  for (const sx of [-1, 1]) for (const sz of [1.38, -1.38]) {
+    addBody(wheelGeo.clone(), sx * 0.87, 0.35, sz, darkCol, 0, 0, Math.PI / 2);
+  }
+  wheelGeo.dispose();
+  const merged = mergeGeometries(geos, false);
+  for (const g of geos) g.dispose();
+  const bodyMesh = new THREE.Mesh(merged, getLodBodyMaterial());
+  bodyMesh.castShadow = false;
+  bodyMesh.receiveShadow = false;
+  body.add(bodyMesh);
+
+  // Lamp geometry (two draws: headlights + taillights)
+  const box = (w, h, d, x, y, z) => {
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+    g.deleteAttribute('uv');
+    g.translate(x, y, z);
+    return g;
+  };
+  const headGeo = mergeGeometries([
+    box(0.44, 0.1, 0.07, 0.6, 0.82, 2.17),
+    box(0.44, 0.1, 0.07, -0.6, 0.82, 2.17),
+  ], false);
+  const tailGeo = mergeGeometries([
+    box(1.56, 0.075, 0.06, 0, 0.86, -2.24),
+    box(0.09, 0.17, 0.06, 0.74, 0.78, -2.22),
+    box(0.09, 0.17, 0.06, -0.74, 0.78, -2.22),
+  ], false);
+  const headMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 1.45, 1.75) });
+  const tailMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.12, 0.06) });
+  const headMesh = new THREE.Mesh(headGeo, headMat);
+  const tailMesh = new THREE.Mesh(tailGeo, tailMat);
+  body.add(headMesh, tailMesh);
+
+  return {
+    root, body, headMat, tailMat,
+    setLights(boost = 0, braking = false) {
+      headMat.color.setRGB(1.0 + boost * 1.1, 1.15 + boost * 1.2, 1.4 + boost * 1.4);
+      if (braking) tailMat.color.setRGB(2.6 + boost * 0.8, 0.16, 0.08);
+      else tailMat.color.setRGB(1.25 + boost * 1.1, 0.08 + boost * 0.04, 0.04);
+    },
+  };
 }
 
 function R(w, h, d, r = 0.08, seg = 4) {

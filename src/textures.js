@@ -169,6 +169,52 @@ export function makeSunflowerTexture() {
   }, { repeat: true });
 }
 
+// Baked, tileable 5-octave value-noise fBm used by the sky shader. Sampling
+// this texture is far cheaper than evaluating 15 procedural noise calls per
+// screen pixel every frame, especially on mobile GPUs.
+export function makeCloudNoiseTexture(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const smooth = (t) => t * t * (3 - 2 * t);
+  const hash = (x, y) => {
+    let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h = (h ^ (h >>> 16)) >>> 0;
+    return h / 4294967295;
+  };
+  const octaves = [4, 8, 16, 32, 64];
+  for (let py = 0; py < size; py++) {
+    for (let px = 0; px < size; px++) {
+      let sum = 0, amp = 0.5, norm = 0;
+      for (let o = 0; o < octaves.length; o++) {
+        const f = octaves[o];
+        const fx = (px / size) * f;
+        const fy = (py / size) * f;
+        const x0 = Math.floor(fx), y0 = Math.floor(fy);
+        const tx = smooth(fx - x0), ty = smooth(fy - y0);
+        const xa = ((x0 % f) + f) % f, xb = (xa + 1) % f;
+        const ya = ((y0 % f) + f) % f, yb = (ya + 1) % f;
+        const a = hash(xa + o * 97, ya + o * 53);
+        const b = hash(xb + o * 97, ya + o * 53);
+        const c = hash(xa + o * 97, yb + o * 53);
+        const d = hash(xb + o * 97, yb + o * 53);
+        sum += amp * (a + (b - a) * tx + ((c + (d - c) * tx) - (a + (b - a) * tx)) * ty);
+        norm += amp;
+        amp *= 0.5;
+      }
+      const v = Math.round((sum / norm) * 255);
+      const i = (py * size + px) * 4;
+      data[i] = v; data[i + 1] = v; data[i + 2] = v; data[i + 3] = 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function makeCloudTexture() {
   return makeCanvasTexture(256, 256, (ctx, w, h) => {
     const g = ctx.createRadialGradient(w / 2, h / 2, 8, w / 2, h / 2, w / 2);

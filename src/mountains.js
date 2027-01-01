@@ -37,7 +37,7 @@ function createRange({ centerX, centerZ, width, depth, maxHeight, seed, rotY = 0
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1.0, metalness: 0.0, flatShading: true, envMapIntensity: 0.35 });
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.position.set(centerX, 0, centerZ);
   mesh.rotation.y = rotY;

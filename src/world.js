@@ -6,7 +6,7 @@ import * as TX from './textures.js';
 import { clamp, lerp, smoothstep, fbm, mulberry32, valueNoise } from './utils.js';
 import { buildMountains } from './mountains.js';
 import { buildLandmarks } from './landmarks.js';
-import { buildScatter } from './scatter.js';
+import { buildScatter, updateScatterCulling } from './scatter.js';
 
 const SKY_VERT = /* glsl */`
 varying vec3 vDir;
@@ -28,29 +28,8 @@ uniform float cloudCover;
 uniform float cloudOpacity;
 uniform float flash;
 uniform float cloudShift;
+uniform sampler2D cloudNoise;
 varying vec3 vDir;
-
-float hash(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-float noise(vec2 p) {
-  vec2 i = floor(p); vec2 f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float a = hash(i), b = hash(i + vec2(1.0, 0.0));
-  float c = hash(i + vec2(0.0, 1.0)), d = hash(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-}
-float fbm(vec2 p) {
-  float s = 0.0, a = 0.5;
-  for (int i = 0; i < 5; i++) {
-    s += a * noise(p);
-    p = p * 2.03 + vec2(17.1, 9.2);
-    a *= 0.5;
-  }
-  return s;
-}
 
 void main() {
   vec3 dir = normalize(vDir);
@@ -72,15 +51,17 @@ void main() {
   if (h > 0.005) {
     vec2 cuv = dir.xz / (h + 0.14);
     vec2 wind = vec2(cloudShift, cloudShift * 0.35);
-    float n1 = fbm(cuv * 1.25 + wind + vec2(1.7, 0.3));
-    float n2 = fbm(cuv * 3.4 + wind * 1.8 + vec2(8.2, 2.6));
+    // The baked fBm texture tiles every 4 world units, matching the original
+    // per-pixel fbm(cuv * k) frequencies at a fraction of the ALU cost.
+    float n1 = texture2D(cloudNoise, cuv * 0.3125 + wind * 0.25 + vec2(0.425, 0.075)).r;
+    float n2 = texture2D(cloudNoise, cuv * 0.85 + wind * 0.45 + vec2(2.05, 0.65)).r;
     float density = n1 * 0.68 + n2 * 0.32;
     float thr = mix(0.50, 0.18, clamp(cloudCover, 0.0, 1.0));
     float cloud = smoothstep(thr, thr + 0.28, density);
     // wispy streaks higher up
     float sLo = max(0.30, 0.56 - cloudCover * 0.30);
     float sHi = max(0.48, 0.80 - cloudCover * 0.30);
-    float streak = smoothstep(sLo, sHi, fbm(vec2(cuv.x * 0.7 + wind.x, cuv.y * 2.6 + 4.0)));
+    float streak = smoothstep(sLo, sHi, texture2D(cloudNoise, vec2(cuv.x * 0.175 + wind.x * 0.25, cuv.y * 0.65 + 1.0)).r);
     cloud = max(cloud, streak * (0.5 + cloudCover * 0.4) * smoothstep(0.6, 0.25, abs(h - 0.32)));
     // Heavy cloud decks close up into a solid overcast layer
     float overcast = smoothstep(0.55, 1.0, cloudCover);
@@ -111,17 +92,28 @@ function makeSkyMaterial(uniforms) {
 }
 
 export class World {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, quality = 'medium') {
     this.scene = scene;
     this.renderer = renderer;
+    this.quality = ['low', 'medium', 'high', 'ultra'].includes(quality) ? quality : 'medium';
+    this.isSoftware = (() => {
+      try {
+        const gl = renderer.getContext();
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        const name = (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
+        return /SwiftShader|llvmpipe|Software/i.test(name);
+      } catch (_) { return false; }
+    })();
     this.animated = [];
     this.colliders = [];
     this.routes = {};
     this.sampleGrid = new Map();
     this.sunDir = new THREE.Vector3(-0.84, 0.205, 0.31).normalize();
     this.rng = mulberry32(20260714);
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     this.textures = this.makeTextures();
     this.materials = this.makeMaterials();
+    this._bootT0 = t0;
 
     this.buildSkyAndLights();
     this.buildTerrain();
@@ -142,6 +134,7 @@ export class World {
     const scene = this.scene;
     scene.updateMatrixWorld(true);
     const buckets = new Map();
+    const paletteMats = new Map();
     const isDynamic = (o) => {
       let p = o;
       while (p) { if (p.userData && p.userData.dynamic) return true; p = p.parent; }
@@ -156,22 +149,49 @@ export class World {
       // Keep textured panels (unique sign/banner maps) and shader/transparent
       // materials as-is; merge the opaque untextured architecture palette.
       if (mat.transparent || mat.isShaderMaterial || mat.vertexColors || mat.map) return;
-      if (!(mat.isMeshStandardMaterial || mat.isMeshBasicMaterial || mat.isMeshPhysicalMaterial)) return;
+      if (!(mat.isMeshStandardMaterial || mat.isMeshLambertMaterial || mat.isMeshBasicMaterial || mat.isMeshPhysicalMaterial)) return;
       if (mat.depthWrite === false || mat.blending !== THREE.NormalBlending) return;
+      if (mat.opacity !== undefined && mat.opacity < 1) return;
+      if (mat.alphaTest > 0 || mat.userData.noPaletteMerge) return;
       const g = o.geometry;
       if (!g || !g.attributes.position || g.morphAttributes && Object.keys(g.morphAttributes).length) return;
       if (o.onBeforeRender !== THREE.Object3D.prototype.onBeforeRender) return;
       if (g.attributes.position.count > 120000) return;
-      const key = `${mat.uuid}|${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${o.renderOrder}|${o.frustumCulled ? 1 : 0}`;
+      const shadowKey = `${o.castShadow ? 1 : 0}|${o.receiveShadow ? 1 : 0}|${o.renderOrder}|${o.frustumCulled ? 1 : 0}`;
+      // Untextured matte palette materials (walls, roofs, timber, cloth…) can
+      // share one vertex-coloured draw call instead of ~20 tiny material
+      // buckets. Emissive and custom-shader looks keep their own bucket.
+      const hasEmissive = mat.emissive && (mat.emissive.r + mat.emissive.g + mat.emissive.b) > 0.001;
+      const paletteSafe = mat.isMeshLambertMaterial && !hasEmissive && mat.fog !== false
+        && !g.attributes.color && mat.emissiveMap === null;
+      let key, bucketMat = mat, bakeColor = null;
+      if (paletteSafe) {
+        const pk = `pal|${mat.side}|${mat.flatShading ? 1 : 0}|${shadowKey}`;
+        key = pk;
+        let pm = paletteMats.get(pk);
+        if (!pm) {
+          pm = new THREE.MeshLambertMaterial({
+            color: 0xffffff, vertexColors: true,
+            side: mat.side, flatShading: !!mat.flatShading,
+          });
+          pm.name = 'Palette';
+          paletteMats.set(pk, pm);
+        }
+        bucketMat = pm;
+        bakeColor = mat.color;
+      } else {
+        key = `${mat.uuid}|${shadowKey}`;
+      }
       let arr = buckets.get(key);
-      if (!arr) { arr = { mat, entries: [] }; buckets.set(key, arr); }
+      if (!arr) { arr = { mat: bucketMat, entries: [], bakeColor: null }; buckets.set(key, arr); }
       arr.entries.push(o);
+      if (bakeColor && !arr.bakeColor) arr.bakeColor = bakeColor;
     });
 
     const removed = [];
     const removedGeos = new Set();
     let mergedGroups = 0;
-    for (const { mat, entries } of buckets.values()) {
+    for (const { mat, entries, bakeColor } of buckets.values()) {
       if (entries.length < 2) continue;
       // Mountains/terrain-style coloured or huge custom geometry stays alone.
       const geos = [];
@@ -185,6 +205,17 @@ export class World {
         if (!g.attributes.normal) g.computeVertexNormals();
         if (!g.attributes.uv) {
           g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+        }
+        if (bakeColor) {
+          // Each source mesh carries its own palette colour; bake it into the
+          // vertex colours so all of them can share one material and draw call.
+          const col = mesh.material.color || bakeColor;
+          const n = g.attributes.position.count;
+          const colors = new Float32Array(n * 3);
+          for (let i = 0; i < n; i++) {
+            colors[i * 3] = col.r; colors[i * 3 + 1] = col.g; colors[i * 3 + 2] = col.b;
+          }
+          g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
         }
         geos.push(g);
       }
@@ -229,55 +260,62 @@ export class World {
     t.flare = TX.makeFlareTexture();
     t.smoke = TX.makeSmokeTexture();
     t.cloud = TX.makeCloudTexture();
+    t.cloudNoise = TX.makeCloudNoiseTexture(256);
     return t;
   }
 
   makeMaterials() {
     const std = (opts) => new THREE.MeshStandardMaterial(opts);
     const phys = (opts) => new THREE.MeshPhysicalMaterial(opts);
+    // Matte surfaces (terrain, crops, plaster, timber, fabric) are rough
+    // enough that IBL/specular adds little: Lambert shading is visually close
+    // and much cheaper per pixel on mobile GPUs, where full-screen ground and
+    // building shading dominates the frame.
+    const lam = (opts) => new THREE.MeshLambertMaterial(opts);
     const M = {};
     M.asphalt = std({ map: this.textures.asphalt, roughness: 0.82, metalness: 0.02, envMapIntensity: 0.55 });
     M.gravel = std({ map: this.textures.gravel, roughness: 0.95, metalness: 0.0, envMapIntensity: 0.35 });
-    M.shoulder = std({ color: 0x8f7d61, roughness: 1.0, metalness: 0.0 });
-    M.terrain = std({ map: this.textures.terrain, vertexColors: true, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.45 });
-    M.lavender = std({ map: this.textures.lavender, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.25 });
-    M.vineyard = std({ map: this.textures.vineyard, roughness: 0.96, metalness: 0.0, envMapIntensity: 0.25 });
-    M.sunflower = std({ map: this.textures.sunflower, roughness: 0.95, metalness: 0.0, envMapIntensity: 0.25 });
+    M.shoulder = lam({ color: 0x8f7d61 });
+    M.shoulder.userData.noPaletteMerge = true; // wetness tint is animated at runtime
+    M.terrain = lam({ map: this.textures.terrain, vertexColors: true });
+    M.lavender = lam({ map: this.textures.lavender });
+    M.vineyard = lam({ map: this.textures.vineyard });
+    M.sunflower = lam({ map: this.textures.sunflower });
 
     // Architecture palette
-    M.wallCream = std({ color: 0xf0e2c4, roughness: 0.92 });
-    M.wallOchre = std({ color: 0xe6c187, roughness: 0.92 });
-    M.wallRose = std({ color: 0xe9c3ac, roughness: 0.92 });
-    M.wallWhite = std({ color: 0xf3ead9, roughness: 0.9 });
-    M.wallBeige = std({ color: 0xdec9a4, roughness: 0.92 });
-    M.chateauStone = std({ color: 0xeee2c8, roughness: 0.82, envMapIntensity: 0.5 });
-    M.stone = std({ color: 0xb4a58c, roughness: 0.95 });
-    M.stoneDark = std({ color: 0x81756a, roughness: 0.95 });
-    M.roofTerracotta = std({ color: 0xc2633d, roughness: 0.82, envMapIntensity: 0.35 });
-    M.roofTerracottaDark = std({ color: 0xa64f30, roughness: 0.85 });
-    M.roofSlate = std({ color: 0x42536b, roughness: 0.62, metalness: 0.12, envMapIntensity: 0.8 });
-    M.roofSlateDark = std({ color: 0x2f3c52, roughness: 0.6, metalness: 0.15, envMapIntensity: 0.8 });
-    M.trim = std({ color: 0xf6efdf, roughness: 0.8 });
-    M.wood = std({ color: 0x5c3c26, roughness: 0.85 });
-    M.woodDark = std({ color: 0x3b2a1d, roughness: 0.85 });
-    M.doorGreen = std({ color: 0x33584a, roughness: 0.75 });
-    M.doorRed = std({ color: 0x7a2f2a, roughness: 0.75 });
-    M.shutterBlue = std({ color: 0x3f6fa0, roughness: 0.8 });
-    M.shutterSage = std({ color: 0x76917c, roughness: 0.82 });
-    M.shutterRed = std({ color: 0x9c4a3d, roughness: 0.82 });
-    M.shutterLav = std({ color: 0x7d6aa3, roughness: 0.82 });
+    M.wallCream = lam({ color: 0xf0e2c4 });
+    M.wallOchre = lam({ color: 0xe6c187 });
+    M.wallRose = lam({ color: 0xe9c3ac });
+    M.wallWhite = lam({ color: 0xf3ead9 });
+    M.wallBeige = lam({ color: 0xdec9a4 });
+    M.chateauStone = lam({ color: 0xeee2c8 });
+    M.stone = lam({ color: 0xb4a58c });
+    M.stoneDark = lam({ color: 0x81756a });
+    M.roofTerracotta = lam({ color: 0xc2633d });
+    M.roofTerracottaDark = lam({ color: 0xa64f30 });
+    M.roofSlate = lam({ color: 0x42536b });
+    M.roofSlateDark = lam({ color: 0x2f3c52 });
+    M.trim = lam({ color: 0xf6efdf });
+    M.wood = lam({ color: 0x5c3c26 });
+    M.woodDark = lam({ color: 0x3b2a1d });
+    M.doorGreen = lam({ color: 0x33584a });
+    M.doorRed = lam({ color: 0x7a2f2a });
+    M.shutterBlue = lam({ color: 0x3f6fa0 });
+    M.shutterSage = lam({ color: 0x76917c });
+    M.shutterRed = lam({ color: 0x9c4a3d });
+    M.shutterLav = lam({ color: 0x7d6aa3 });
     M.iron = std({ color: 0x20242b, roughness: 0.42, metalness: 0.8, envMapIntensity: 1.0 });
     M.gold = std({ color: 0xe2b04a, roughness: 0.25, metalness: 0.95, envMapIntensity: 1.4 });
     M.glass = std({ color: 0x16222f, roughness: 0.12, metalness: 0.55, envMapIntensity: 1.3 });
     M.glassLit = std({ color: 0x4b3118, emissive: 0xffb45a, emissiveIntensity: 2.8, roughness: 0.3 });
     M.lampGlow = std({ color: 0xffe0a0, emissive: 0xffc46a, emissiveIntensity: 5.0, roughness: 0.4 });
-    M.hedge = std({ color: 0x2f4a2a, roughness: 1.0 });
-    M.hedgeLight = std({ color: 0x48663a, roughness: 1.0 });
-    M.whiteFabric = std({ color: 0xf5f0e4, roughness: 0.8 });
-    M.fabricBlue = std({ color: 0x1f4fd8, roughness: 0.75 });
-    M.fabricRed = std({ color: 0xe23c3c, roughness: 0.75 });
-    M.fabricYellow = std({ color: 0xffcf3f, roughness: 0.7 });
-    M.fabricNavy = std({ color: 0x101a33, roughness: 0.8 });
+    M.hedge = lam({ color: 0x2f4a2a });
+    M.hedgeLight = lam({ color: 0x48663a });
+    M.whiteFabric = lam({ color: 0xf5f0e4 });
+    M.fabricBlue = lam({ color: 0x1f4fd8 });
+    M.fabricRed = lam({ color: 0xe23c3c });
+    M.fabricYellow = lam({ color: 0xffcf3f });
+    M.fabricNavy = lam({ color: 0x101a33 });
     M.water = phys({
       color: 0x1a5670, roughness: 0.06, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.06,
       transparent: true, opacity: 0.9, envMapIntensity: 1.5, side: THREE.DoubleSide,
@@ -285,10 +323,10 @@ export class World {
     M.water.normalMap = this.makeWaterNormal();
     M.water.normalScale.set(0.35, 0.35);
     M.water.normalMap.repeat.set(9, 9);
-    M.soil = std({ color: 0x6d5a41, roughness: 1.0 });
-    M.flowerPurple = std({ color: 0x7a55c8, roughness: 0.9, emissive: 0x3a1c70, emissiveIntensity: 0.25 });
-    M.flowerPink = std({ color: 0xe0709b, roughness: 0.9 });
-    M.slateBlue = std({ color: 0x556b88, roughness: 0.7 });
+    M.soil = lam({ color: 0x6d5a41 });
+    M.flowerPurple = lam({ color: 0x7a55c8, emissive: 0x3a1c70, emissiveIntensity: 0.25 });
+    M.flowerPink = lam({ color: 0xe0709b });
+    M.slateBlue = lam({ color: 0x556b88 });
     return M;
   }
 
@@ -318,10 +356,11 @@ export class World {
       cloudOpacity: { value: 0.86 },
       flash: { value: 0 },
       cloudShift: { value: 0 },
+      cloudNoise: { value: this.textures.cloudNoise },
     };
     this.skyUniforms = uniforms;
     this.skyMat = makeSkyMaterial(uniforms);
-    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(4200, 40, 24), this.skyMat);
+    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(3600, 32, 18), this.skyMat);
     this.skyMesh.frustumCulled = false;
     this.skyMesh.renderOrder = -10;
     this.scene.add(this.skyMesh);
@@ -334,15 +373,14 @@ export class World {
 
     const sun = new THREE.DirectionalLight(0xffd0a0, 3.7);
     sun.castShadow = true;
+    const isSoftware = this.isSoftware;
     const gl = this.renderer.getContext();
     const dbg = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererName = (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
-    const isSoftware = /SwiftShader|llvmpipe|Software/i.test(rendererName);
-    this.isSoftware = isSoftware;
     this.rendererName = rendererName;
     const lowPower = isSoftware || ((navigator.hardwareConcurrency || 8) <= 4)
       || (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches);
-    const shadowRes = isSoftware ? 1024 : lowPower ? 1024 : 2048;
+    const shadowRes = isSoftware ? 512 : this.quality === 'low' ? 512 : this.quality === 'medium' ? 1024 : 2048;
     sun.shadow.mapSize.set(shadowRes, shadowRes);
     sun.shadow.camera.left = -62; sun.shadow.camera.right = 62;
     sun.shadow.camera.top = 62; sun.shadow.camera.bottom = -62;
@@ -368,6 +406,36 @@ export class World {
     this.scene.add(this.flare);
   }
 
+  setShadowMapSize(size) {
+    if (!this.sun || !this.sun.shadow) return;
+    if (this.sun.shadow.mapSize.x === size) return;
+    this.sun.shadow.mapSize.set(size, size);
+    // Changing mapSize only takes effect once the old render target is released.
+    if (this.sun.shadow.map) {
+      this.sun.shadow.map.dispose();
+      this.sun.shadow.map = null;
+    }
+  }
+
+  applyQuality(quality) {
+    this.quality = ['low', 'medium', 'high', 'ultra'].includes(quality) ? quality : 'medium';
+    if (this.sun) {
+      const q = this.quality;
+      const size = this.isSoftware ? 512 : q === 'low' ? 512 : q === 'medium' ? 1024 : 2048;
+      this.setShadowMapSize(size);
+    }
+    if (this.scatterMeshes) {
+      const lowTier = this.isSoftware || this.quality === 'low';
+      const treeR = lowTier ? 185 : this.quality === 'ultra' ? 300 : this.quality === 'high' ? 265 : 235;
+      const shrubR = lowTier ? 105 : this.quality === 'ultra' ? 185 : 150;
+      for (const m of this.scatterMeshes) {
+        m.visibleRadius = m.userData.isShrub ? shrubR : treeR;
+        const c = m.userData.scatterCull;
+        if (c) { c.lastX = Infinity; c.lastY = Infinity; c.lastZ = Infinity; }
+      }
+    }
+  }
+
   buildEnvironment() {
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
@@ -383,8 +451,9 @@ export class World {
       cloudOpacity: { value: 0.86 },
       flash: { value: 0 },
       cloudShift: { value: 0.0 },
+      cloudNoise: { value: this.textures.cloudNoise },
     });
-    const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 20), envMat);
+    const envSky = new THREE.Mesh(new THREE.SphereGeometry(100, 24, 14), envMat);
     envScene.add(envSky);
     const ground = new THREE.Mesh(new THREE.CircleGeometry(120, 24), new THREE.MeshBasicMaterial({ color: 0x4c4032 }));
     ground.rotation.x = -Math.PI / 2; ground.position.y = -4;
@@ -398,7 +467,8 @@ export class World {
 
   buildTerrain() {
     const size = WORLD.size;
-    const seg = this.isSoftware ? 180 : 240;
+    const tier = this.isSoftware ? 'low' : this.quality;
+    const seg = tier === 'ultra' ? 240 : tier === 'high' ? 208 : tier === 'medium' ? 176 : 128;
     const geo = new THREE.PlaneGeometry(size, size, seg, seg);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -702,6 +772,7 @@ export class World {
     if (this.lake) {
       this.materials.water.normalMap.offset.set(time * 0.012, time * 0.007);
     }
+    updateScatterCulling(this.scatterMeshes, camera, dt || 0);
     for (const a of this.animated) a(dt, time, camera);
     if (focus) {
       this.sun.position.copy(focus).addScaledVector(this.sunDir, 260);

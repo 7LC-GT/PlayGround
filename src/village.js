@@ -141,7 +141,7 @@ export function buildVillage(world) {
   const roofKeys = ['roofTerracotta', 'roofTerracottaDark', 'roofTerracotta', 'roofTerracotta'];
 
   // ---------- Plaza paving ----------
-  world.materials.plaza = new THREE.MeshStandardMaterial({ map: makePavingTexture(), roughness: 0.9, metalness: 0.0, envMapIntensity: 0.4 });
+  world.materials.plaza = new THREE.MeshLambertMaterial({ map: makePavingTexture() });
   world.materials.plaza.map.repeat.set(9, 4.4);
   const plazaCenter = { x: 481, z: -156.5 };
   const plazaY = terrainHeight(plazaCenter.x, plazaCenter.z);

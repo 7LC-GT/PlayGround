@@ -10,11 +10,12 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 import { World } from './world.js';
 import { Vehicle } from './vehicle.js';
-import { preloadCarModels } from './carModel.js';
+import { preloadCarModels, setLowSpecCars } from './carModel.js';
 import { GameAudio } from './audio.js';
 import { WeatherSystem } from './weather.js';
 import { AmbientRacers } from './ambientRacers.js';
@@ -217,7 +218,7 @@ async function boot() {
     const softwareGL = /SwiftShader|llvmpipe|Software/i.test(rendererName);
     const initialQuality = ['low', 'medium', 'high', 'ultra'].includes(settings.quality) ? settings.quality : 'medium';
     const initialPixelRatio = softwareGL
-      ? 1
+      ? (initialQuality === 'ultra' ? 0.75 : initialQuality === 'high' ? 0.65 : initialQuality === 'medium' ? 0.55 : 0.45)
       : initialQuality === 'ultra' ? 1.15
       : initialQuality === 'high' ? 1
       : initialQuality === 'medium' ? Math.min(window.devicePixelRatio || 1, 0.9)
@@ -236,8 +237,8 @@ async function boot() {
     if (progress) progress.style.width = '45%';
     await nextFrame();
 
-    world = new World(scene, renderer);
-    world.quality = initialQuality;
+    world = new World(scene, renderer, initialQuality);
+    setLowSpecCars(!!world.isSoftware);
     game.eventData = prepareEvents(world);
 
     // Automatic dynamic weather (golden hour → breeze → overcast → rain → mist)
@@ -272,7 +273,7 @@ async function boot() {
     placePlayer(sp.x, sp.z, sp.heading, 0, true);
 
     softwareRenderer = !!world.isSoftware;
-    setupComposer(renderer, scene, camera);
+    setupComposer(renderer, scene, camera, softwareRenderer ? 0 : (initialQuality === 'low' ? 2 : 4));
     if (softwareRenderer) composer.setPixelRatio(1);
     setupParticles();
     setupRpmTicks();
@@ -306,6 +307,7 @@ async function boot() {
       get skill() { return skill; },
       get software() { return softwareRenderer; },
       get composer() { return composer; },
+      get composerActive() { return composerActive; },
       get audio() { return audio; },
     };
   } catch (err) {
@@ -322,13 +324,26 @@ async function boot() {
 // ---------------------------------------------------------------------------
 let composer = null;
 let bloomPass = null;
-function setupComposer(renderer, scn, camera) {
-  composer = new EffectComposer(renderer);
-  composer.setPixelRatio(renderer.getPixelRatio());
-  composer.setSize(window.innerWidth, window.innerHeight);
+let afterimagePass = null;
+let composerActive = false;
+function setupComposer(renderer, scn, camera, samples = 4) {
+  const w = window.innerWidth, h = window.innerHeight;
+  const pr = renderer.getPixelRatio();
+  const rt = new THREE.WebGLRenderTarget(Math.round(w * pr), Math.round(h * pr), {
+    type: THREE.HalfFloatType,
+    samples,
+  });
+  rt.texture.name = 'EffectComposer.rt1';
+  composer = new EffectComposer(renderer, rt);
+  composer.setPixelRatio(pr);
+  composer.setSize(w, h);
   composer.addPass(new RenderPass(scn, camera));
-  bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.34, 0.55, 0.92);
+  bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.34, 0.55, 0.92);
+  bloomPass.enabled = false;
   composer.addPass(bloomPass);
+  afterimagePass = new AfterimagePass(0.72);
+  afterimagePass.enabled = false;
+  composer.addPass(afterimagePass);
   composer.addPass(new OutputPass());
 }
 
@@ -1969,22 +1984,27 @@ function bindUI(renderer, camera) {
     if (settings.quality !== 'low' && settings.quality !== 'medium' && settings.quality !== 'high' && settings.quality !== 'ultra') {
       settings.quality = 'medium';
     }
-    if (world) world.quality = settings.quality;
+    if (world) world.applyQuality(settings.quality);
     const hdrAllowed = settings.hdr && !softwareRenderer && settings.quality !== 'low';
+    const motionAllowed = settings.motion && !softwareRenderer;
     if (bloomPass) bloomPass.enabled = hdrAllowed;
-    if (composer) composer.enabled = hdrAllowed;
+    if (afterimagePass) afterimagePass.enabled = motionAllowed;
+    composerActive = !softwareRenderer && (hdrAllowed || motionAllowed);
+    if (composer) composer.enabled = composerActive;
 
     if (rendererRef) {
-      let pr = softwareRenderer ? 1 : 0.9;
-      if (settings.quality === 'ultra') pr = softwareRenderer ? 1 : 1.15;
-      if (settings.quality === 'high') pr = softwareRenderer ? 1 : 1;
-      if (settings.quality === 'medium') pr = softwareRenderer ? 1 : Math.min(window.devicePixelRatio || 1, 0.9);
-      if (settings.quality === 'low') pr = softwareRenderer ? 0.72 : 0.72;
+      const q = settings.quality;
+      const sw = softwareRenderer;
+      let pr = sw ? 0.55 : 0.9;
+      if (q === 'ultra') pr = sw ? 0.75 : 1.15;
+      if (q === 'high') pr = sw ? 0.65 : 1;
+      if (q === 'medium') pr = sw ? 0.55 : Math.min(window.devicePixelRatio || 1, 0.9);
+      if (q === 'low') pr = sw ? 0.45 : 0.72;
 
       rendererRef.setPixelRatio(pr);
       rendererRef.setSize(window.innerWidth, window.innerHeight);
-      rendererRef.shadowMap.enabled = !softwareRenderer && settings.quality !== 'low';
-      if (world && world.sun) world.sun.castShadow = !softwareRenderer && settings.quality !== 'low';
+      rendererRef.shadowMap.enabled = !sw && q !== 'low';
+      if (world && world.sun) world.sun.castShadow = !sw && q !== 'low';
       if (composer) { composer.setPixelRatio(pr); composer.setSize(window.innerWidth, window.innerHeight); }
     }
   };
@@ -2159,19 +2179,32 @@ function updateFrame(dt) {
     if (freeRoam && !game.paused) traffic.update(dt, t, player.physics, weather.headlights, ambientRacers);
   }
 
-  // event marker animation
+  // event marker animation + distance culling
   let mi = 0;
+  const mpx = player.physics.x, mpz = player.physics.z;
+  const fxR2 = (softwareRenderer ? 135 : 190) ** 2;
+  const labelR2 = (softwareRenderer ? 300 : 460) ** 2;
   for (const ev of EVENTS) {
     const m = world.eventMarkers[ev.id];
     if (!m) continue;
     const active = race && race.ev.id === ev.id;
-    const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + mi * 1.3);
-    m.beam.material.opacity = active ? 0.1 : 0.45 + pulse * 0.25;
-    m.ring.material.opacity = active ? 0.25 : 0.55 + pulse * 0.35;
-    m.ring.scale.setScalar(1 + pulse * 0.06);
-    m.ring.rotation.z = t * 0.25 + mi;
-    m.label.position.y = 7.6 + Math.sin(t * 1.4 + mi) * 0.15;
-    m.label.material.opacity = active ? 0.15 : 0.96;
+    const dx = m.group.position.x - mpx, dz = m.group.position.z - mpz;
+    const d2 = dx * dx + dz * dz;
+    const showLabel = active || d2 <= labelR2;
+    const showFx = active || d2 <= fxR2;
+    m.group.visible = showLabel;
+    m.beam.visible = showFx;
+    m.halo.visible = showFx;
+    m.ring.visible = showFx;
+    if (showLabel) {
+      const pulse = 0.5 + 0.5 * Math.sin(t * 2.2 + mi * 1.3);
+      m.beam.material.opacity = active ? 0.1 : 0.45 + pulse * 0.25;
+      m.ring.material.opacity = active ? 0.25 : 0.55 + pulse * 0.35;
+      m.ring.scale.setScalar(1 + pulse * 0.06);
+      m.ring.rotation.z = t * 0.25 + mi;
+      m.label.position.y = 7.6 + Math.sin(t * 1.4 + mi) * 0.15;
+      m.label.material.opacity = active ? 0.15 : 0.96;
+    }
     mi++;
   }
 
@@ -2348,13 +2381,13 @@ function frame(now) {
         perf.frames = 0; perf.time = 0;
         if (fps < 24 && !perf.low) {
           perf.low = true;
-          rendererRef.setPixelRatio(0.68);
+          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.68));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
           rendererRef.shadowMap.enabled = false;
           if (world.sun) world.sun.castShadow = false;
         } else if (fps < 10 && !perf.lower) {
           perf.lower = true;
-          rendererRef.setPixelRatio(0.5);
+          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.45));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
         }
       }
@@ -2383,9 +2416,14 @@ function frame(now) {
     }
   }
 
-  // The full HDR bloom composer runs on GPU hardware; software rasterisers
-  // (SwiftShader / llvmpipe) use the direct ACES tone-mapped pipeline instead.
-  if (composer && !softwareRenderer && activeCamera && scene) composer.render();
+  // Optional post-processing (HDR bloom / motion blur) only runs when one of
+  // those effects is actually enabled. With both off we render straight to the
+  // canvas, saving two full-screen passes and a HalfFloat render target copy.
+  if (afterimagePass && afterimagePass.enabled) {
+    const speed = player ? Math.abs(player.physics.speed || 0) : 0;
+    afterimagePass.uniforms.damp.value = 0.22 + clamp((speed - 2) / 36, 0, 1) * 0.33;
+  }
+  if (composerActive && composer && activeCamera && scene) composer.render();
   else if (activeCamera && scene) rendererRef.render(scene, activeCamera);
 }
 let softwareRenderer = false;
@@ -2401,8 +2439,8 @@ function startLoops(renderer, scn, camera) {
   requestAnimationFrame(frame);
 
   // First render immediately so the menu shot is warm
-  if (softwareRenderer) renderer.render(scn, camera);
-  else composer.render();
+  if (composerActive && composer) composer.render();
+  else renderer.render(scn, camera);
 }
 
 // Kick everything off

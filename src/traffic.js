@@ -3,6 +3,7 @@
 // corners and other vehicles, and can be bumped into by the player.
 
 import { Vehicle } from './vehicle.js';
+import { createCarLodProxy } from './carModel.js';
 import { terrainHeight } from './terrain.js';
 import { sampleRoute } from './events.js';
 import { clamp, damp, angleDiff } from './utils.js';
@@ -26,6 +27,9 @@ export class TrafficCars {
     this.world = world;
     this.items = [];
     this.visible = false;
+    const lowTier = world.isSoftware || world.quality === 'low';
+    this.lodNear = lowTier ? 26 : world.quality === 'ultra' ? 72 : world.quality === 'high' ? 60 : 48;
+    this.lodFar = lowTier ? 190 : world.quality === 'ultra' ? 420 : world.quality === 'high' ? 360 : 300;
     for (let i = 0; i < TRAFFIC_DEFS.length; i++) {
       const def = TRAFFIC_DEFS[i];
       const route = world.routes[def.route];
@@ -36,10 +40,13 @@ export class TrafficCars {
       });
       v.root.visible = false;
       v.root.traverse((o) => { if (o.isMesh) o.castShadow = false; });
+      const lod = createCarLodProxy({ color: def.color, stripe: def.stripe });
+      lod.root.visible = false;
+      scene.add(lod.root);
       const dir = def.dir || 1;
       const lane = dir > 0 ? -LANE : LANE;
       const item = {
-        route, dir, vehicle: v, color: def.color, lane, pace: def.pace,
+        route, dir, vehicle: v, lod, color: def.color, lane, pace: def.pace,
         cum: route.length * def.start, lateral: lane, avoid: 0,
         speed: 10, wobble: i * 1.7 + 0.4, x: 0, z: 0, vx: 0, vz: 0,
         heading: 0, steer: 0, steerTarget: 0, roll: 0, rollTarget: 0,
@@ -53,7 +60,24 @@ export class TrafficCars {
   setVisible(on) {
     if (this.visible === on) return;
     this.visible = on;
-    for (const it of this.items) it.vehicle.root.visible = on;
+    for (const it of this.items) {
+      it.vehicle.root.visible = on;
+      it.lod.root.visible = false;
+    }
+  }
+
+  _updateLod(it, px, pz) {
+    if (px == null) {
+      it.vehicle.root.visible = this.visible;
+      it.lod.root.visible = false;
+      return;
+    }
+    const dx = it.x - px, dz = it.z - pz;
+    const d2 = dx * dx + dz * dz;
+    const near = d2 <= this.lodNear * this.lodNear;
+    const far = d2 <= this.lodFar * this.lodFar;
+    it.vehicle.root.visible = this.visible && near;
+    it.lod.root.visible = this.visible && !near && far;
   }
 
   update(dt, t, playerP, lightBoost = 0, racers = null) {
@@ -144,10 +168,7 @@ export class TrafficCars {
       it.steerTarget = clamp(dhNow * 1.5, -0.42, 0.42);
       it.rollTarget = clamp(dhNow * 1.4, -0.05, 0.05);
       this._place(it, dt, false, lightBoost);
-      if (playerP) {
-        const pdx = it.x - playerP.x, pdz = it.z - playerP.z;
-        it.vehicle.root.visible = this.visible && pdx * pdx + pdz * pdz < 430 * 430;
-      }
+      this._updateLod(it, playerP ? playerP.x : null, playerP ? playerP.z : null);
     }
   }
 
@@ -204,7 +225,8 @@ export class TrafficCars {
     it.x = s.x; it.z = s.z; it.heading = heading;
     it.vx = it.speed * Math.sin(heading);
     it.vz = it.speed * Math.cos(heading);
-    v.root.position.set(s.x, terrainHeight(s.x, s.z) + 0.03, s.z);
+    const y = terrainHeight(s.x, s.z) + 0.03;
+    v.root.position.set(s.x, y, s.z);
     v.root.rotation.y = heading;
     if (!instant) {
       it.roll = damp(it.roll, it.rollTarget || 0, 4.5, dt);
@@ -223,6 +245,12 @@ export class TrafficCars {
     m.drlMat.emissiveIntensity = 5.8 + lightBoost * 1.8;
     m.tailMat.emissiveIntensity = it.braking ? 7.6 + lightBoost * 1.8 : 2.6 + lightBoost * 1.2;
     m.reverseMat.emissiveIntensity = 0.15;
-    v.root.visible = this.visible;
+    const lod = it.lod;
+    if (lod) {
+      lod.root.position.set(s.x, y, s.z);
+      lod.root.rotation.y = heading;
+      lod.body.rotation.z = it.roll;
+      lod.setLights(lightBoost, it.braking);
+    }
   }
 }
