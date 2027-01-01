@@ -7,8 +7,8 @@
   <meta name="description" content="Driving Horizons: France — an open-world racing festival through the golden-hour Vallée de Lumière." />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1326'/%3E%3Cpath d='M12 46 26 16h10L22 46Zm20 0 14-30h10L32 46Z' fill='%23ffd24a'/%3E%3C/svg%3E" />
   <title>Driving Horizons: France</title>
-  <script type="module" crossorigin src="./assets/index-BzcupfQq.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-DqYPn0GR.css">
+  <script type="module" crossorigin src="./assets/index-BSI0sAxu.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-I8CyU4Cb.css">
 </head>
 <body>
   <div id="app">
@@ -48,6 +48,10 @@
         <div class="credits-chip">
           <small>CREDITS</small><span id="credits-val">12,500</span>
         </div>
+        <button id="camera-btn" class="icon-btn cam-chip" aria-label="Change camera view" title="Change camera view (C)">
+          <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h7A2.5 2.5 0 0 1 16 7.5v1.2l3.4-2.1A1 1 0 0 1 21 7.4v9.2a1 1 0 0 1-1.6.8L16 15.3v1.2a2.5 2.5 0 0 1-2.5 2.5h-7A2.5 2.5 0 0 1 4 16.5v-9Z" fill="currentColor"/></svg>
+          <span id="camera-label">Chase</span>
+        </button>
         <button id="audio-btn" class="icon-btn" aria-label="Toggle sound" title="Toggle sound (V)">
           <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 9v6h4l5 4V5L8 9H4Zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4Zm-2.5-9v2.1a7 7 0 0 1 0 13.8V21a9 9 0 0 0 0-18Z" fill="currentColor"/></svg>
         </button>
@@ -113,7 +117,7 @@
 
       <div id="countdown" class="countdown hidden"></div>
       <div id="toasts" class="toasts"></div>
-      <div class="hud-hints"><span><kbd>E</kbd> Events</span><span><kbd>M</kbd> Map</span><span><kbd>C</kbd> Camera</span><span><kbd>R</kbd> Reset</span><span><kbd>Esc</kbd> Pause</span></div>
+      <div class="hud-hints"><span><kbd>E</kbd> Events</span><span><kbd>M</kbd> Map</span><span><kbd>C</kbd> Camera · <b id="camera-hint">Chase</b></span><span><kbd>R</kbd> Reset</span><span><kbd>Esc</kbd> Pause</span></div>
     </div>
 
     <!-- ======================= MENU ======================= -->
@@ -228,7 +232,7 @@
           <div><kbd>A</kbd><kbd>D</kbd><span>Steer</span></div>
           <div><kbd>Space</kbd><span>Handbrake · Drift</span></div>
           <div><kbd>R</kbd><span>Reset to road</span></div>
-          <div><kbd>C</kbd><span>Camera</span></div>
+          <div><kbd>C</kbd><span>Camera · Chase / Hood / Interior / Cinematic</span></div>
           <div><kbd>M</kbd><span>Event map</span></div>
           <div><kbd>V</kbd><span>Mute audio</span></div>
         </div>

@@ -225,6 +225,9 @@ button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 }
 .icon-btn:hover { background: rgba(255, 255, 255, 0.13); border-color: rgba(255, 255, 255, 0.32); transform: translateY(-1px); }
 #audio-btn { position: relative; }
+.cam-chip { width: auto; padding: 0 15px 0 12px; gap: 7px; border-radius: 100px; font: 800 9px/1 var(--ui); letter-spacing: 0.12em; text-transform: uppercase; white-space: nowrap; }
+.cam-chip span { color: rgba(255, 255, 255, 0.86); }
+.hud-hints b { color: var(--gold); font-weight: 800; }
 #audio-btn.muted { color: rgba(255, 255, 255, 0.4); }
 #audio-btn.muted::after { content: ''; position: absolute; width: 23px; height: 2px; border-radius: 2px; background: var(--red); transform: rotate(-42deg); box-shadow: 0 0 6px rgba(255, 90, 74, 0.6); }
 

@@ -404,6 +404,13 @@ function createKestrelCarModel(template, opts = {}) {
       accentMat: accent, amberMat,
     },
     dims: { length: 4.74, width: 2.28, height: 1.39 },
+    // Camera anchors tuned to the low mid-engine cabin (metres above the
+    // terrain-relative camera base, plus the cabin offset for the cockpit).
+    camProfile: {
+      hood: { z: 0.86, y: 0.82 },
+      interior: { x: 0.32, z: -0.06, y: 0.78 },
+      cinematic: { dist: 7.7, height: 1.28, lookY: 0.5 },
+    },
     dispose() {
       for (const m of ownedMats) m.dispose();
       for (const mesh of kitMeshes) mesh.geometry?.dispose();

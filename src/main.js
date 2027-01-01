@@ -96,7 +96,7 @@ const dom = {
   skillMult: $('skill-mult'), skillScore: $('skill-score'), skillSub: $('skill-sub'), skillChain: $('skill-chain'),
   leaderboard: $('leaderboard'), targets: $('targets'),
   minimap: $('minimap'), prompt: $('prompt'), promptEvent: $('prompt-event'), promptKey: $('prompt-key'), countdown: $('countdown'), toasts: $('toasts'),
-  audioBtn: $('audio-btn'), mapBtn: $('map-btn'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'),
+  audioBtn: $('audio-btn'), mapBtn: $('map-btn'), cameraBtn: $('camera-btn'), cameraLabel: $('camera-label'), cameraHint: $('camera-hint'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'),
   weatherChip: $('weather-chip'), weatherIcon: $('weather-icon'), weatherName: $('weather-name'), weatherNext: $('weather-next'),
   mapOverlay: $('map-overlay'), mapClose: $('map-close'), eventList: $('event-list'), mapCanvas: $('map-canvas'),
   eventDetail: $('event-detail'), mapWrap: document.querySelector('.map-canvas-wrap'),
@@ -164,8 +164,8 @@ const camModes = [
   { name: 'Chase', dist: 7.4, height: 2.75, ahead: 2.4, fov: 58, side: 0 },
   { name: 'Close', dist: 5.3, height: 2.05, ahead: 1.8, fov: 64, side: 0 },
   { name: 'Hood', dist: 0, height: 0, ahead: 0, fov: 72, side: 0 },
-  { name: 'Interior', dist: -0.15, height: 1.02, ahead: 4.8, fov: 68, side: 0 },
-  { name: 'Cinematic', dist: 9.8, height: 3.9, ahead: 1.6, fov: 50, side: 0.9 },
+  { name: 'Interior', dist: 0, height: 0, ahead: 4.8, fov: 68, side: 0 },
+  { name: 'Cinematic', dist: 7.8, height: 1.35, ahead: 0, fov: 46, side: 0 },
 ];
 
 // ---------------------------------------------------------------------------
@@ -518,6 +518,7 @@ function updateMenuCamera(dt, instant = false) {
 function updateChaseCamera(dt, active) {
   const p = player.physics;
   const m = camModes[cam.mode];
+  const profile = player.model.camProfile;
   const carY = terrainHeight(p.x, p.z) + 0.14;
   const speed = p.speed;
   const speedK = clamp(speed / 64, 0, 1);
@@ -525,9 +526,42 @@ function updateChaseCamera(dt, active) {
   const lx = Math.cos(p.yaw), lz = -Math.sin(p.yaw);
 
   if (m.name === 'Hood') {
-    cam.pos.set(p.x + fx * 0.55 * cam.zoom, carY + 1.26, p.z + fz * 0.55 * cam.zoom);
+    const h = profile?.hood;
+    const hz = h?.z ?? 0.55, hy = h?.y ?? 1.26;
+    cam.pos.set(p.x + fx * hz * cam.zoom, carY + hy, p.z + fz * hz * cam.zoom);
   } else if (m.name === 'Interior') {
-    cam.pos.set(p.x + fx * 0.18 - lx * 0.38, carY + 1.42, p.z + fz * 0.18 - lz * 0.38);
+    const c = profile?.interior;
+    const ox = c?.x ?? 0.38, oz = c?.z ?? 0.18, oy = c?.y ?? 1.42;
+    cam.pos.set(p.x + fx * oz - lx * ox, carY + oy, p.z + fz * oz - lz * ox);
+  } else if (m.name === 'Cinematic') {
+    // Slow front-quarter orbit around the car for a showroom/replay framing.
+    const cin = profile?.cinematic;
+    const dist = (cin?.dist ?? m.dist) * cam.zoom;
+    const height = cin?.height ?? m.height;
+    const a = p.yaw + 1.08 + Math.sin(game.time * 0.16) * 0.46;
+    const tx = p.x + Math.sin(a) * dist;
+    const tz = p.z + Math.cos(a) * dist;
+    let ty = carY + height + Math.sin(game.time * 0.23) * 0.08;
+    const groundY = terrainHeight(tx, tz);
+    if (ty < groundY + 0.55) ty = groundY + 0.55;
+    if (cam.snap) cam.pos.set(tx, ty, tz);
+    else {
+      const k = 1 - Math.exp(-dt * 5.5);
+      cam.pos.x = lerp(cam.pos.x, tx, k);
+      cam.pos.y = lerp(cam.pos.y, ty, 1 - Math.exp(-dt * 4.5));
+      cam.pos.z = lerp(cam.pos.z, tz, k);
+    }
+    const ly = carY + (cin?.lookY ?? 0.48);
+    const lk = 1 - Math.exp(-dt * 8);
+    if (cam.snap) cam.look.set(p.x, ly, p.z);
+    else {
+      cam.look.x = lerp(cam.look.x, p.x, lk);
+      cam.look.y = lerp(cam.look.y, ly, lk);
+      cam.look.z = lerp(cam.look.z, p.z, lk);
+    }
+    cam.snap = false;
+    applyCamera(dt, m.fov / cam.zoom + speedK * 3.5, false);
+    return;
   } else {
     let targetYaw = p.yaw;
     if (active && speed > 3.5) {
@@ -537,7 +571,7 @@ function updateChaseCamera(dt, active) {
     cam.yaw += angleDiff(cam.yaw, targetYaw) * (1 - Math.exp(-dt * (active ? 4.6 : 2.6)));
     const cy = cam.yaw + cam.lookOrbit * 0.18;
     const cfx = Math.sin(cy), cfz = Math.cos(cy);
-    const dist = (m.dist + speedK * (m.name === 'Cinematic' ? 0.8 : 1.35)) * cam.zoom;
+    const dist = (m.dist + speedK * 1.35) * cam.zoom;
     const height = m.height + speedK * 0.25;
     let tx = p.x - cfx * dist + lx * m.side;
     let tz = p.z - cfz * dist + lz * m.side;
@@ -568,6 +602,26 @@ function updateChaseCamera(dt, active) {
   }
   cam.snap = false;
   applyCamera(dt, m.fov / cam.zoom + speedK * (m.name === 'Hood' ? 9 : 9.5), m.name === 'Hood');
+}
+
+function updateCameraModeUi() {
+  const name = camModes[cam.mode]?.name || 'Chase';
+  if (dom.cameraLabel) dom.cameraLabel.textContent = name;
+  if (dom.cameraHint) dom.cameraHint.textContent = name;
+  if (dom.cameraBtn) dom.cameraBtn.setAttribute('aria-label', `Camera view: ${name}. Change camera view`);
+}
+
+function cycleCamera(dir = 1) {
+  cam.mode = (cam.mode + dir + camModes.length) % camModes.length;
+  cam.snap = true;
+  updateCameraModeUi();
+  const name = camModes[cam.mode].name;
+  if (name === 'Hood' || name === 'Interior' || name === 'Cinematic') {
+    const sub = name === 'Interior' ? 'Cockpit view · drag to look around' : name === 'Hood' ? 'Bonnet view' : 'Orbiting cinematic view';
+    toast(`Camera · ${name}`, sub, '#4ad9ff', 1400);
+  } else {
+    toast(`Camera · ${name}`, '', '#4ad9ff', 1200);
+  }
 }
 
 function applyCamera(dt, targetFov, instant = false) {
@@ -796,6 +850,7 @@ function startEvent(id) {
   cam.mode = 0;
   cam.yaw = start.heading;
   cam.snap = true;
+  updateCameraModeUi();
   setCountdown('3');
   toast(ev.name, `${ev.tag} · ${ev.carClass}`, ev.accent, 2400);
 }
@@ -1049,6 +1104,7 @@ function startGame() {
   cam.mode = 0;
   cam.yaw = player.physics.yaw;
   cam.snap = true;
+  updateCameraModeUi();
   skill.active = false;
   toast(
     'Bienvenue en Vallée de Lumière',
@@ -1946,9 +2002,8 @@ function bindUI(renderer, camera) {
       return;
     }
     if (e.code === 'KeyC') {
-      cam.mode = (cam.mode + 1) % camModes.length;
-      cam.snap = true;
-      toast(`Camera · ${camModes[cam.mode].name}`, '', '#4ad9ff', 1200);
+      e.preventDefault();
+      cycleCamera(1);
       audio.click();
       return;
     }
@@ -2044,6 +2099,8 @@ function bindUI(renderer, camera) {
   if (COARSE && dom.promptKey) dom.promptKey.textContent = 'GO';
   dom.prompt.addEventListener('click', enterNearestEvent);
   dom.startBtn.addEventListener('click', () => { startGame(); });
+  dom.cameraBtn?.addEventListener('click', () => { cycleCamera(1); audio.click(); });
+  updateCameraModeUi();
   dom.menuMapBtn.addEventListener('click', () => { unlockAudio(); audio.click(); openMap(); });
   dom.mapBtn.addEventListener('click', () => { if (mapState.open) closeMap(); else openMap(); });
   dom.audioBtn.addEventListener('click', toggleMute);
