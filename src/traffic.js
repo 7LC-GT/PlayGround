@@ -14,7 +14,7 @@ const TRAFFIC_DEFS = [
   // Route de la Vallée — two cars each way, spread around the long loop.
   { route: 'grand', start: 0.08, dir: 1, color: 0xdfe3e8, stripe: 0x252a32, accent: 0x252a32, pace: 0.9, plate: 'DH 204 · FR' },
   { route: 'grand', start: 0.36, dir: -1, color: 0x8e9bab, stripe: 0x1e242d, accent: 0x1e242d, pace: 0.84, plate: 'DH 417 · FR' },
-  { route: 'grand', start: 0.62, dir: 1, color: 0x8a3440, stripe: 0xece7da, accent: 0x2a1c1e, pace: 0.94, plate: 'DH 532 · FR' },
+  { route: 'grand', start: 0.62, dir: 1, color: 0x8a3440, stripe: 0xece7da, accent: 0x2a1c1e, pace: 0.94, plate: 'DH 532 · FR', model: 'kestrel-r' },
   { route: 'grand', start: 0.87, dir: -1, color: 0x466254, stripe: 0xe6e2d6, accent: 0x1c241f, pace: 0.8, plate: 'DH 688 · FR' },
   // Route des Lavandes — one car in each direction.
   { route: 'circuit', start: 0.06, dir: 1, color: 0xd4c5a2, stripe: 0x3a3328, accent: 0x3a3328, pace: 0.86, plate: 'DH 731 · FR' },
@@ -34,13 +34,14 @@ export class TrafficCars {
       const def = TRAFFIC_DEFS[i];
       const route = world.routes[def.route];
       if (!route) continue;
+      const model = lowTier ? 'nocturne-street' : (def.model || 'nocturne-street');
       const v = new Vehicle(scene, {
         color: def.color, stripe: def.stripe, accent: def.accent,
-        plate: def.plate, model: 'nocturne-street', simple: true, isPlayer: false,
+        plate: def.plate, model, simple: true, isPlayer: false,
       });
       v.root.visible = false;
       v.root.traverse((o) => { if (o.isMesh) o.castShadow = false; });
-      const lod = createCarLodProxy({ color: def.color, stripe: def.stripe });
+      const lod = createCarLodProxy({ color: def.color, stripe: def.stripe, model });
       lod.root.visible = false;
       scene.add(lod.root);
       const dir = def.dir || 1;

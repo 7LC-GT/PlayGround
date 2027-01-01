@@ -256,10 +256,10 @@ export const EVENTS = [
 
 export const CAR_MODELS = {
   player: {
-    name: '2017 Nocturne GT3',
-    model: 'nocturne-race',
+    name: '2013 Kestrel R',
+    model: 'kestrel-r',
     color: 0x8a1322, stripe: 0xf4f1e8, accent: 0xd7b56d,
-    plate: 'NOCTURNE · FR',
+    plate: 'KESTREL · FR',
   },
 };
 

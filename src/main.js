@@ -76,7 +76,7 @@ const SURFACE_LABELS = {
   vineyard: 'VINEYARD', field: 'CROP FIELD', water: 'WATER',
 };
 const RIVAL_DEFS = [
-  { name: 'Élodie Martin', color: 0xd93b3b, stripe: 0xf5f0e4, accent: 0x1c1c22 },
+  { name: 'Élodie Martin', color: 0xd93b3b, stripe: 0xf5f0e4, accent: 0x1c1c22, model: 'kestrel-r' },
   { name: 'Luc Moreau', color: 0xe6b23c, stripe: 0x1c1c22, accent: 0x1c1c22 },
   { name: 'Camille Laurent', color: 0x2f8f6b, stripe: 0xf5f0e4, accent: 0x111111 },
   { name: 'Théo Girard', color: 0x7a56c9, stripe: 0xf5f0e4, accent: 0x111111 },
@@ -597,15 +597,18 @@ let activeCamera = null;
 function createRivals(ev, ed) {
   const rivals = [];
   const closed = ed.aiPath.closed;
+  const lowTier = !!world.isSoftware || world.quality === 'low';
+  const shadowMats = new Set(['Paint', 'BodyOpaque', 'KestrelPaint', 'KestrelCarbon']);
   for (let i = 0; i < ev.rivals; i++) {
     const def = RIVAL_DEFS[i % RIVAL_DEFS.length];
+    const model = lowTier ? 'nocturne-street' : (def.model || 'nocturne-street');
     const v = new Vehicle(scene, {
       color: def.color, stripe: def.stripe, accent: def.accent, plate: `DH ${200 + i * 37} · FR`,
-      model: 'nocturne-street', simple: true, isPlayer: false,
+      model, simple: true, isPlayer: false,
     });
-    // Rivals share the street-car template; only let the body shell cast a
-    // cheap grounding shadow instead of every wheel/lamp mesh.
-    v.root.traverse((o) => { if (o.isMesh) o.castShadow = o.material?.name === 'Paint' || o.material?.name === 'BodyOpaque'; });
+    // Only let the body shell cast a cheap grounding shadow instead of every
+    // wheel or lamp mesh.
+    v.root.traverse((o) => { if (o.isMesh) o.castShadow = shadowMats.has(o.material?.name); });
     let startDist = 0, lateral;
     if (closed) {
       lateral = i % 2 === 0 ? 1.8 : -1.8;

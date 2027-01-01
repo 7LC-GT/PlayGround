@@ -4,15 +4,25 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as TX from './textures.js';
+import { addKestrelBodyKit } from './kestrelKit.js';
 
 // ---------------------------------------------------------------------------
-// 2017 Nocturne GT3 — high-detail GLB assets (race + street variants).
-// The supplied 3DS Max car was converted to compact Meshopt GLBs at boot time
-// so every vehicle can share geometry while keeping its own paint + lamps.
+// High-detail GLB car assets:
+//   2017 Nocturne GT3 (race + street variants)
+//   2013 Kestrel R  (hero supercar with aero kit + optimised WebP textures)
+// Every vehicle shares template geometry while keeping its own materials so
+// paint and lamp state never leak between cars.
 // ---------------------------------------------------------------------------
 const CAR_MODEL_FILES = {
   'nocturne-race': 'models/nocturne-race.glb',
   'nocturne-street': 'models/nocturne-street.glb',
+  'kestrel-r': 'models/kestrel-r.glb',
+};
+const KESTREL_TEXTURE_FILES = {
+  body: 'models/kestrel/body.webp',
+  orm: 'models/kestrel/body-orm.webp',
+  tireNormal: 'models/kestrel/tire-normal.webp',
+  tireOrm: 'models/kestrel/tire-orm.webp',
 };
 const carTemplates = new Map();
 let carPreload = null;
@@ -34,7 +44,7 @@ function toCheapCarMaterial(mat) {
     emissiveMap: mat.emissiveMap || null, alphaTest: mat.alphaTest || 0,
   };
   let cheap;
-  const glossy = /Paint|Glass|Rim|Tyre|BodyOpaque|WheelSpin/i.test(name);
+  const glossy = /Paint|Glass|Rim|Tyre|Carbon|Accent|BodyOpaque|WheelSpin/i.test(name);
   if (glossy) {
     cheap = new THREE.MeshPhongMaterial({
       ...common, shininess: /Paint|Glass/i.test(name) ? 90 : 42,
@@ -44,6 +54,7 @@ function toCheapCarMaterial(mat) {
     cheap = new THREE.MeshLambertMaterial(common);
   }
   cheap.name = name;
+  if (mat.transparent) cheap.depthWrite = mat.depthWrite !== false;
   return cheap;
 }
 
@@ -260,6 +271,30 @@ function compactTemplate(gltf, key) {
   return scene;
 }
 
+async function loadKestrelTemplate(loader, base) {
+  const texLoader = new THREE.TextureLoader();
+  const loadTex = async (file, srgb) => {
+    const tex = await texLoader.loadAsync(`${base}${file}`);
+    tex.flipY = false;
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    return tex;
+  };
+  const [gltf, body, orm, tireNormal, tireOrm] = await Promise.all([
+    loader.loadAsync(`${base}${CAR_MODEL_FILES['kestrel-r']}`),
+    loadTex(KESTREL_TEXTURE_FILES.body, true),
+    loadTex(KESTREL_TEXTURE_FILES.orm, false),
+    loadTex(KESTREL_TEXTURE_FILES.tireNormal, false),
+    loadTex(KESTREL_TEXTURE_FILES.tireOrm, false),
+  ]);
+  return {
+    kind: 'kestrel',
+    scene: gltf.scene,
+    textures: { body, orm, tireNormal, tireOrm },
+  };
+}
+
 export function preloadCarModels() {
   if (carPreload) return carPreload;
   carPreload = (async () => {
@@ -268,10 +303,12 @@ export function preloadCarModels() {
     const base = import.meta.env.BASE_URL || '/';
     const jobs = Object.entries(CAR_MODEL_FILES).map(async ([key, file]) => {
       try {
-        const gltf = await loader.loadAsync(`${base}${file}`);
-        carTemplates.set(key, { scene: compactTemplate(gltf, key) });
+        const template = key === 'kestrel-r'
+          ? await loadKestrelTemplate(loader, base)
+          : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
+        carTemplates.set(key, template);
       } catch (err) {
-        console.warn(`[Nocturne GT3] Could not load ${key}, using fallback model.`, err);
+        console.warn(`[Car model] Could not load ${key}, using fallback model.`, err);
       }
     });
     await Promise.all(jobs);
@@ -279,7 +316,103 @@ export function preloadCarModels() {
   return carPreload;
 }
 
+function createKestrelCarModel(template, opts = {}) {
+  const root = template.scene.clone(true);
+  const t = template.textures;
+  const makeMat = (Ctor, params) => {
+    const full = new Ctor(params);
+    if (!lowSpecCars) return full;
+    const cheap = toCheapCarMaterial(full);
+    if (cheap !== full) full.dispose();
+    return cheap;
+  };
+
+  // The optimised Kestrel diffuse already carries the burgundy paint, livery
+  // and lamp art, so the base colour stays white instead of tinting it twice.
+  const paint = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelPaint', map: t.body, aoMap: t.orm, roughnessMap: t.orm, metalnessMap: t.orm,
+    roughness: 1, metalness: 1, clearcoat: 0.9, clearcoatRoughness: 0.07, envMapIntensity: 1.4,
+  });
+  // The baked paint map is authored for PBR lighting. On software fallbacks the
+  // environment reflections are gone, so a low self-lit contribution keeps the
+  // burgundy body and livery readable instead of collapsing to black.
+  if (lowSpecCars) {
+    paint.emissiveMap = t.body;
+    paint.emissive = new THREE.Color(0xffffff);
+    paint.emissiveIntensity = 0.32;
+    paint.needsUpdate = true;
+  }
+  const tire = makeMat(THREE.MeshStandardMaterial, {
+    name: 'KestrelTire', color: 0x161616, normalMap: t.tireNormal, aoMap: t.tireOrm,
+    roughnessMap: t.tireOrm, metalnessMap: t.tireOrm, roughness: 1, metalness: 1, envMapIntensity: 0.6,
+  });
+  const glass = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelGlass', color: 0x0b2025, transparent: true, opacity: 0.74, roughness: 0.04,
+    metalness: 0.1, clearcoat: 1, envMapIntensity: 1.9, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const carbon = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelCarbon', color: 0x0b0d11, metalness: 0.5, roughness: 0.3, clearcoat: 0.75,
+    clearcoatRoughness: 0.14, envMapIntensity: 1.35,
+  });
+  const accent = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelAccent', color: opts.accent ?? 0xd7b56d, metalness: 0.72, roughness: 0.24,
+    clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.5,
+  });
+  const tailMat = makeMat(THREE.MeshStandardMaterial, {
+    name: 'KestrelTaillight', color: 0x5a0606, emissive: 0xff1a12, emissiveIntensity: 3.2,
+    roughness: 0.3, metalness: 0.1,
+  });
+  // The source shell bakes its lamp lenses into the body map; these stand-ins
+  // keep the shared headlamp/indicator/reverse update paths safe.
+  const stubMat = (name) => makeMat(THREE.MeshStandardMaterial, { name, color: 0x000000, roughness: 0.45 });
+  const headMat = stubMat('Headlight');
+  const drlMat = stubMat('DRL');
+  const reverseMat = stubMat('Reverse');
+  const amberMat = stubMat('Indicator');
+
+  const matsBySource = { car_body: paint, car_tire: tire, car_glass: glass };
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const src = o.material?.name || '';
+    o.material = matsBySource[src] || paint;
+    o.castShadow = src !== 'car_glass';
+    o.receiveShadow = false;
+    if (src === 'car_glass') o.renderOrder = 2;
+    o.userData.castShadow = o.castShadow;
+  });
+
+  const body = root.getObjectByName('Body') || root;
+  const wheels = [];
+  const wheelDefs = [
+    ['FL', true, -1], ['FR', true, 1], ['RL', false, -1], ['RR', false, 1],
+  ];
+  for (const [name, front, outer] of wheelDefs) {
+    const pivot = root.getObjectByName(`Wheel${name}`);
+    const spin = root.getObjectByName(`Wheel${name}_Spin`);
+    if (pivot && spin) wheels.push({ pivot, spin, outer, front });
+  }
+
+  const kitMeshes = addKestrelBodyKit(body, { carbon, accent, tail: tailMat });
+  const ownedMats = new Set([
+    paint, tire, glass, carbon, accent, tailMat, headMat, drlMat, reverseMat, amberMat,
+  ]);
+
+  return {
+    root, body, wheels,
+    mats: {
+      paint, tailMat, reverseMat, headMat, drlMat, glass,
+      accentMat: accent, amberMat,
+    },
+    dims: { length: 4.74, width: 2.28, height: 1.39 },
+    dispose() {
+      for (const m of ownedMats) m.dispose();
+      for (const mesh of kitMeshes) mesh.geometry?.dispose();
+    },
+  };
+}
+
 function createLoadedCarModel(template, opts = {}) {
+  if (template.kind === 'kestrel') return createKestrelCarModel(template, opts);
   const { color = 0x1747c8 } = opts;
   const root = template.scene.clone(true);
 
@@ -371,11 +504,12 @@ function getLodBodyMaterial() {
   return lodBodyMaterial;
 }
 
-export function createCarLodProxy({ color = 0x1747c8, stripe = 0xf4f1e8 } = {}) {
+export function createCarLodProxy({ color = 0x1747c8, stripe = 0xf4f1e8, model = null } = {}) {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
 
+  const isKestrel = model === 'kestrel-r';
   const paintCol = new THREE.Color(color);
   const stripeCol = new THREE.Color(stripe);
   const darkCol = new THREE.Color(0x121419);
@@ -397,29 +531,56 @@ export function createCarLodProxy({ color = 0x1747c8, stripe = 0xf4f1e8 } = {}) 
     geos.push(g);
   };
 
-  // Coupe silhouette
-  addBody(new THREE.BoxGeometry(1.88, 0.46, 4.36), 0, 0.6, 0, paintCol);
-  addBody(new THREE.BoxGeometry(1.78, 0.22, 1.45), 0, 0.84, 1.4, paintCol);
-  addBody(new THREE.BoxGeometry(1.82, 0.22, 1.25), 0, 0.86, -1.55, paintCol);
-  addBody(new THREE.BoxGeometry(1.52, 0.42, 1.9), 0, 1.1, -0.3, glassCol);
-  addBody(new THREE.BoxGeometry(1.4, 0.09, 1.35), 0, 1.33, -0.42, paintCol);
-  // Aero / trim
-  addBody(new THREE.BoxGeometry(0.07, 0.15, 2.4), 0.95, 0.36, 0, darkCol);
-  addBody(new THREE.BoxGeometry(0.07, 0.15, 2.4), -0.95, 0.36, 0, darkCol);
-  addBody(new THREE.BoxGeometry(1.86, 0.08, 0.42), 0, 0.32, 2.12, darkCol);
-  addBody(new THREE.BoxGeometry(1.76, 0.2, 0.28), 0, 0.38, -2.12, darkCol);
-  addBody(new THREE.BoxGeometry(1.66, 0.06, 0.32), 0, 1.07, -2.14, darkCol);
-  addBody(new THREE.BoxGeometry(1.6, 0.1, 0.08), 0, 0.86, -2.2, darkCol);
-  // Racing stripes
-  addBody(new THREE.BoxGeometry(0.44, 0.025, 1.42), 0, 0.962, 1.4, stripeCol);
-  addBody(new THREE.BoxGeometry(0.44, 0.022, 1.3), 0, 1.386, -0.42, stripeCol);
-  addBody(new THREE.BoxGeometry(0.44, 0.025, 1.2), 0, 0.982, -1.55, stripeCol);
-  // Wheels
-  const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.28, 10, 1);
-  for (const sx of [-1, 1]) for (const sz of [1.38, -1.38]) {
-    addBody(wheelGeo.clone(), sx * 0.87, 0.35, sz, darkCol, 0, 0, Math.PI / 2);
+  if (isKestrel) {
+    // 2013 Kestrel R: low, wide mid-engine silhouette with a big swan-neck wing.
+    addBody(new THREE.BoxGeometry(1.94, 0.38, 4.34), 0, 0.53, 0, paintCol);
+    addBody(new THREE.BoxGeometry(1.84, 0.2, 1.46), 0, 0.79, 1.42, paintCol);
+    addBody(new THREE.BoxGeometry(1.9, 0.2, 1.28), 0, 0.81, -1.54, paintCol);
+    addBody(new THREE.BoxGeometry(1.43, 0.34, 1.7), 0, 1.03, -0.24, glassCol);
+    addBody(new THREE.BoxGeometry(1.22, 0.075, 1.12), 0, 1.245, -0.42, paintCol);
+    // Carbon splitter, skirts, diffuser and wing.
+    addBody(new THREE.BoxGeometry(0.07, 0.11, 2.55), 1.01, 0.32, -0.08, darkCol);
+    addBody(new THREE.BoxGeometry(0.07, 0.11, 2.55), -1.01, 0.32, -0.08, darkCol);
+    addBody(new THREE.BoxGeometry(1.96, 0.055, 0.46), 0, 0.16, 2.17, darkCol);
+    addBody(new THREE.BoxGeometry(1.72, 0.13, 0.38), 0, 0.2, -2.12, darkCol);
+    addBody(new THREE.BoxGeometry(1.9, 0.055, 0.42), 0, 1.22, -1.99, darkCol, 0.15, 0, 0);
+    addBody(new THREE.BoxGeometry(0.045, 0.25, 0.52), 0.965, 1.23, -1.99, darkCol);
+    addBody(new THREE.BoxGeometry(0.045, 0.25, 0.52), -0.965, 1.23, -1.99, darkCol);
+    addBody(new THREE.BoxGeometry(0.06, 0.34, 0.17), 0.47, 1.05, -1.86, darkCol, -0.58, 0, 0);
+    addBody(new THREE.BoxGeometry(0.06, 0.34, 0.17), -0.47, 1.05, -1.86, darkCol, -0.58, 0, 0);
+    addBody(new THREE.BoxGeometry(1.05, 0.035, 0.08), 0, 1.27, -2.15, stripeCol);
+    // Wheels sized and positioned to the normalised Kestrel axles.
+    const wheelGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.29, 10, 1);
+    for (const sx of [-1, 1]) {
+      addBody(wheelGeo.clone(), sx * 0.81, 0.36, 1.22, darkCol, 0, 0, Math.PI / 2);
+      addBody(wheelGeo.clone(), sx * 0.91, 0.37, -1.42, darkCol, 0, 0, Math.PI / 2);
+    }
+    wheelGeo.dispose();
+  } else {
+    // 2017 Nocturne GT3 coupe silhouette
+    addBody(new THREE.BoxGeometry(1.88, 0.46, 4.36), 0, 0.6, 0, paintCol);
+    addBody(new THREE.BoxGeometry(1.78, 0.22, 1.45), 0, 0.84, 1.4, paintCol);
+    addBody(new THREE.BoxGeometry(1.82, 0.22, 1.25), 0, 0.86, -1.55, paintCol);
+    addBody(new THREE.BoxGeometry(1.52, 0.42, 1.9), 0, 1.1, -0.3, glassCol);
+    addBody(new THREE.BoxGeometry(1.4, 0.09, 1.35), 0, 1.33, -0.42, paintCol);
+    // Aero / trim
+    addBody(new THREE.BoxGeometry(0.07, 0.15, 2.4), 0.95, 0.36, 0, darkCol);
+    addBody(new THREE.BoxGeometry(0.07, 0.15, 2.4), -0.95, 0.36, 0, darkCol);
+    addBody(new THREE.BoxGeometry(1.86, 0.08, 0.42), 0, 0.32, 2.12, darkCol);
+    addBody(new THREE.BoxGeometry(1.76, 0.2, 0.28), 0, 0.38, -2.12, darkCol);
+    addBody(new THREE.BoxGeometry(1.66, 0.06, 0.32), 0, 1.07, -2.14, darkCol);
+    addBody(new THREE.BoxGeometry(1.6, 0.1, 0.08), 0, 0.86, -2.2, darkCol);
+    // Racing stripes
+    addBody(new THREE.BoxGeometry(0.44, 0.025, 1.42), 0, 0.962, 1.4, stripeCol);
+    addBody(new THREE.BoxGeometry(0.44, 0.022, 1.3), 0, 1.386, -0.42, stripeCol);
+    addBody(new THREE.BoxGeometry(0.44, 0.025, 1.2), 0, 0.982, -1.55, stripeCol);
+    // Wheels
+    const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.28, 10, 1);
+    for (const sx of [-1, 1]) for (const sz of [1.38, -1.38]) {
+      addBody(wheelGeo.clone(), sx * 0.87, 0.35, sz, darkCol, 0, 0, Math.PI / 2);
+    }
+    wheelGeo.dispose();
   }
-  wheelGeo.dispose();
   const merged = mergeGeometries(geos, false);
   for (const g of geos) g.dispose();
   const bodyMesh = new THREE.Mesh(merged, getLodBodyMaterial());
@@ -434,14 +595,18 @@ export function createCarLodProxy({ color = 0x1747c8, stripe = 0xf4f1e8 } = {}) 
     g.translate(x, y, z);
     return g;
   };
+  const hy = isKestrel ? 0.68 : 0.82;
+  const hz = isKestrel ? 2.16 : 2.17;
+  const ty = isKestrel ? 0.78 : 0.86;
+  const tz = isKestrel ? -2.19 : -2.24;
   const headGeo = mergeGeometries([
-    box(0.44, 0.1, 0.07, 0.6, 0.82, 2.17),
-    box(0.44, 0.1, 0.07, -0.6, 0.82, 2.17),
+    box(0.42, 0.085, 0.07, 0.61, hy, hz),
+    box(0.42, 0.085, 0.07, -0.61, hy, hz),
   ], false);
   const tailGeo = mergeGeometries([
-    box(1.56, 0.075, 0.06, 0, 0.86, -2.24),
-    box(0.09, 0.17, 0.06, 0.74, 0.78, -2.22),
-    box(0.09, 0.17, 0.06, -0.74, 0.78, -2.22),
+    box(isKestrel ? 1.62 : 1.56, 0.075, 0.06, 0, ty, tz),
+    box(0.09, 0.17, 0.06, 0.74, ty - 0.08, tz + 0.02),
+    box(0.09, 0.17, 0.06, -0.74, ty - 0.08, tz + 0.02),
   ], false);
   const headMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.25, 1.45, 1.75) });
   const tailMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.45, 0.12, 0.06) });

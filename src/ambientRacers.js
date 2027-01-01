@@ -9,7 +9,7 @@ import { sampleRoute } from './events.js';
 import { clamp, damp, angleDiff } from './utils.js';
 
 const AMBIENT_DEFS = [
-  { name: 'Manon Dubois', route: 'grand', start: 0.16, color: 0xd93b3b, stripe: 0xf5f0e4, accent: 0x14161c, pace: 0.9, lane: -1.7 },
+  { name: 'Manon Dubois', route: 'grand', start: 0.16, color: 0xd93b3b, stripe: 0xf5f0e4, accent: 0x14161c, pace: 0.9, lane: -1.7, model: 'kestrel-r' },
   { name: 'Jules Bernard', route: 'grand', start: 0.54, color: 0xe6b23c, stripe: 0x1a1a1a, accent: 0x1a1a1a, pace: 0.84, lane: -1.6 },
   { name: 'Inès Petit', route: 'circuit', start: 0.12, color: 0x2f8f6b, stripe: 0xf5f0e4, accent: 0x111111, pace: 0.88, lane: -1.5 },
   { name: 'Hugo Leroy', route: 'grand', start: 0.82, color: 0x7a56c9, stripe: 0xf5f0e4, accent: 0x111111, pace: 0.94, lane: -1.8 },
@@ -28,13 +28,14 @@ export class AmbientRacers {
       const def = AMBIENT_DEFS[i];
       const route = world.routes[def.route];
       if (!route) continue;
+      const model = lowTier ? 'nocturne-street' : (def.model || 'nocturne-street');
       const v = new Vehicle(scene, {
         color: def.color, stripe: def.stripe, accent: def.accent,
-        plate: `DH ${310 + i * 41} · FR`, model: 'nocturne-street', simple: true, isPlayer: false,
+        plate: `DH ${310 + i * 41} · FR`, model, simple: true, isPlayer: false,
       });
       v.root.visible = false;
       v.root.traverse((o) => { if (o.isMesh) o.castShadow = false; });
-      const lod = createCarLodProxy({ color: def.color, stripe: def.stripe });
+      const lod = createCarLodProxy({ color: def.color, stripe: def.stripe, model });
       lod.root.visible = false;
       scene.add(lod.root);
       const item = {
