@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import * as TX from './textures.js';
 import { addKestrelBodyKit } from './kestrelKit.js';
+import { addKestrelInterior } from './kestrelInterior.js';
 
 // ---------------------------------------------------------------------------
 // High-detail GLB car assets:
@@ -44,7 +45,7 @@ function toCheapCarMaterial(mat) {
     emissiveMap: mat.emissiveMap || null, alphaTest: mat.alphaTest || 0,
   };
   let cheap;
-  const glossy = /Paint|Glass|Rim|Tyre|Carbon|Accent|BodyOpaque|WheelSpin/i.test(name);
+  const glossy = /Paint|Glass|Rim|Tyre|Carbon|Accent|BodyOpaque|WheelSpin|Leather|Metal/i.test(name);
   if (glossy) {
     cheap = new THREE.MeshPhongMaterial({
       ...common, shininess: /Paint|Glass/i.test(name) ? 90 : 42,
@@ -281,8 +282,12 @@ async function loadKestrelTemplate(loader, base) {
     tex.needsUpdate = true;
     return tex;
   };
-  const [gltf, body, orm, tireNormal, tireOrm] = await Promise.all([
+  const [gltf, wheelGltf, body, orm, tireNormal, tireOrm] = await Promise.all([
     loader.loadAsync(`${base}${CAR_MODEL_FILES['kestrel-r']}`),
+    loader.loadAsync(`${base}models/kestrel-steering-wheel.glb`).catch((err) => {
+      console.warn('[Car model] Could not load Kestrel steering wheel, using fallback.', err);
+      return null;
+    }),
     loadTex(KESTREL_TEXTURE_FILES.body, true),
     loadTex(KESTREL_TEXTURE_FILES.orm, false),
     loadTex(KESTREL_TEXTURE_FILES.tireNormal, false),
@@ -291,6 +296,7 @@ async function loadKestrelTemplate(loader, base) {
   return {
     kind: 'kestrel',
     scene: gltf.scene,
+    wheel: wheelGltf?.scene || null,
     textures: { body, orm, tireNormal, tireOrm },
   };
 }
@@ -362,6 +368,33 @@ function createKestrelCarModel(template, opts = {}) {
     name: 'KestrelTaillight', color: 0x5a0606, emissive: 0xff1a12, emissiveIntensity: 3.2,
     roughness: 0.3, metalness: 0.1,
   });
+  // Remastered cockpit materials (used only by the player's Kestrel).
+  const leather = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelLeather', color: 0x3e434e, roughness: 0.66, metalness: 0.06,
+    clearcoat: 0.10, clearcoatRoughness: 0.5, envMapIntensity: 0.9,
+    emissive: 0x181b22, emissiveIntensity: 0.85,
+  });
+  const alcantara = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelAlcantara', color: 0x631822, roughness: 0.9, metalness: 0.02,
+    envMapIntensity: 0.65, emissive: 0x20070d, emissiveIntensity: 0.8,
+  });
+  const interiorMetal = makeMat(THREE.MeshStandardMaterial, {
+    name: 'KestrelInteriorMetal', color: 0x8a919d, metalness: 0.72, roughness: 0.3,
+    envMapIntensity: 1.25, emissive: 0x101216, emissiveIntensity: 0.7,
+  });
+  const interiorCarbon = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelInteriorCarbon', color: 0x242932, metalness: 0.5, roughness: 0.34,
+    clearcoat: 0.8, clearcoatRoughness: 0.18, envMapIntensity: 1.15,
+    emissive: 0x0b0c0f, emissiveIntensity: 0.85,
+  });
+  const interiorAccent = makeMat(THREE.MeshPhysicalMaterial, {
+    name: 'KestrelInteriorAccent', color: 0xe8c57e, metalness: 0.45, roughness: 0.3,
+    clearcoat: 0.7, clearcoatRoughness: 0.2, envMapIntensity: 1.35,
+    emissive: 0x3b2a12, emissiveIntensity: 0.8,
+  });
+  const interiorGlow = new THREE.MeshBasicMaterial({
+    name: 'KestrelInteriorGlow', color: 0xffc46b, toneMapped: false,
+  });
   // The source shell bakes its lamp lenses into the body map; these stand-ins
   // keep the shared headlamp/indicator/reverse update paths safe.
   const stubMat = (name) => makeMat(THREE.MeshStandardMaterial, { name, color: 0x000000, roughness: 0.45 });
@@ -393,8 +426,15 @@ function createKestrelCarModel(template, opts = {}) {
   }
 
   const kitMeshes = addKestrelBodyKit(body, { carbon, accent, tail: tailMat });
+  const interior = opts.isPlayer !== false
+    ? addKestrelInterior(body, {
+      leather, alcantara, metal: interiorMetal, carbon: interiorCarbon, accent: interiorAccent,
+      glow: interiorGlow, lowSpec: lowSpecCars,
+    }, { wheel: template.wheel })
+    : null;
   const ownedMats = new Set([
     paint, tire, glass, carbon, accent, tailMat, headMat, drlMat, reverseMat, amberMat,
+    leather, alcantara, interiorMetal, interiorCarbon, interiorAccent, interiorGlow,
   ]);
 
   return {
@@ -404,14 +444,17 @@ function createKestrelCarModel(template, opts = {}) {
       accentMat: accent, amberMat,
     },
     dims: { length: 4.74, width: 2.28, height: 1.39 },
+    steering: interior?.steering || null,
+    interior,
     // Camera anchors tuned to the low mid-engine cabin (metres above the
     // terrain-relative camera base, plus the cabin offset for the cockpit).
     camProfile: {
       hood: { z: 0.86, y: 0.82 },
-      interior: { x: 0.32, z: -0.06, y: 0.78 },
+      interior: { x: 0.32, z: -0.02, y: 0.83 },
       cinematic: { dist: 7.7, height: 1.28, lookY: 0.5 },
     },
     dispose() {
+      interior?.dispose();
       for (const m of ownedMats) m.dispose();
       for (const mesh of kitMeshes) mesh.geometry?.dispose();
     },

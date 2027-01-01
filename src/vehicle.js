@@ -43,6 +43,10 @@ export class Vehicle {
       // tiny steering camber
       if (w.front) w.pivot.rotation.z = -p.bodyRoll * 0.4;
     }
+    // Steering wheel turns with the front wheels (~5.2:1 ratio) and the
+    // cockpit screens refresh from live telemetry.
+    if (this.model.steering) this.model.steering.spin.rotation.z = p.steer * 5.2;
+    this.model.interior?.update(dt || 0, p);
     // lights — warmed by the weather (rain / overcast turn the lamps up)
     const m = this.model.mats;
     const boost = this.lightBoost ?? 0;
