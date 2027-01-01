@@ -98,6 +98,14 @@ export function samplePath(path, dist, lateral = 0) {
   return { x: x + lx * lateral, z: z + lz * lateral, heading: Math.atan2(tx, tz), tx, tz, lx, lz };
 }
 
+export function isLoopEvent(ev) {
+  return ev.type === 'circuit' || (ev.type === 'timeattack' && !!ev.loop);
+}
+
+export function isTimedEvent(ev) {
+  return ev.type === 'hillclimb' || ev.type === 'rally' || ev.type === 'timeattack';
+}
+
 function computeSpeedProfile(path, { vMax = 40, aLat = 8.2, aBrake = 11.0 }) {
   const { pts, s, pathLen, closed } = path;
   const m = pts.length;
@@ -139,33 +147,28 @@ export function prepareEvents(world) {
     const sInfo = world.nearestOnRoute(ev.route, ev.startAnchor[0], ev.startAnchor[1]);
     let eInfo = null;
     if (ev.endAnchor) eInfo = world.nearestOnRoute(ev.route, ev.endAnchor[0], ev.endAnchor[1]);
+    const loop = isLoopEvent(ev);
     let path; let endCum = null;
-    if (ev.type === 'circuit') {
+    if (loop) {
       path = makePath(route, sInfo.idx, null, 'loop');
       endCum = sInfo.cum;
-    } else if (ev.type === 'drift') {
-      path = makePath(route, sInfo.idx, eInfo.idx, route.closed ? 'slice' : 'open');
-      endCum = eInfo.cum;
-    } else if (ev.route === 'hill') {
-      path = makePath(route, sInfo.idx, eInfo.idx, 'open');
-      endCum = eInfo.cum;
     } else {
-      // sprint / speed on the closed grand loop
+      // rally / sprint / speed / hillclimb / drift: point-to-point slice
       path = makePath(route, sInfo.idx, eInfo.idx, route.closed ? 'slice' : 'open');
       endCum = eInfo.cum;
     }
     const closed = route.closed;
     // signed forward distance from startCum to endCum
     let sliceLen;
-    if (ev.type === 'circuit') sliceLen = route.length;
+    if (loop) sliceLen = route.length;
     else if (closed) sliceLen = forwardDelta(endCum, sInfo.cum, route.length, true);
     else sliceLen = endCum - sInfo.cum;
-    const laps = ev.type === 'circuit' ? (ev.laps || 2) : 1;
+    const laps = loop ? (ev.laps || 2) : 1;
     const totalLen = sliceLen * laps;
 
-    // AI path covers total race distance: loop for circuit, slice for sprint
-    const aiPath = ev.type === 'circuit' ? path : makePath(route, sInfo.idx, eInfo.idx, route.closed ? 'slice' : 'open');
-    const vMax = ev.type === 'circuit' ? 38.5 : 41.0;
+    // AI path covers total race distance: loop for circuit/time attack, slice for a stage
+    const aiPath = loop ? path : makePath(route, sInfo.idx, eInfo.idx, route.closed ? 'slice' : 'open');
+    const vMax = loop ? 38.5 : 41.0;
     const speedProfile = ev.rivals > 0 ? computeSpeedProfile(aiPath, { vMax, aLat: 8.4, aBrake: 11.5 }) : null;
 
     data[ev.id] = {

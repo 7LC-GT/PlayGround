@@ -20,7 +20,7 @@ import { WeatherSystem } from './weather.js';
 import { AmbientRacers } from './ambientRacers.js';
 import { TrafficCars } from './traffic.js';
 import { EVENTS, WORLD, ROADS, REGION_NAMES, FIELDS, CAR_MODELS } from './config.js';
-import { prepareEvents, sampleRoute, samplePath, aiSpeedAt } from './events.js';
+import { prepareEvents, sampleRoute, samplePath, aiSpeedAt, isLoopEvent, isTimedEvent } from './events.js';
 import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
 import { clamp, lerp, damp, angleDiff, formatTime, formatShortTime, formatScore, TAU } from './utils.js';
 
@@ -38,6 +38,37 @@ const EVENT_ICONS = {
   hill: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M3 19 10 6l4 7 2-3 5 9H3Z" fill="currentColor"/></svg>',
   drift: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 17c0-6 4-9 9-9 2 0 3 .4 4 1.2V6l3 3.6-3 3.6V10c-1-.7-2.3-1-4-1-3.6 0-6 2.3-6 8H5Z" fill="currentColor"/></svg>',
   speed: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 4a8 8 0 0 0-8 8h2.2a5.8 5.8 0 0 1 11.6 0H20a8 8 0 0 0-8-8Zm.7 5.3-3.8 5.1a1.2 1.2 0 1 0 1.9 1.4l4.4-4.6-2.5-1.9Z" fill="currentColor"/></svg>',
+  rally: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 3v18h2.2v-7H18l-2.5-4L18 6H8.2V3H6Zm2.2 5H14l-1.3 2 1.3 2H8.2V8Z" fill="currentColor"/></svg>',
+  timeattack: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 2h6v2h-2v1.1a8 8 0 1 1-2 0V4H9V2Zm3 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12Zm-.9 2.5h1.8v4.2l3 1.7-.9 1.6-3.9-2.2V9.5Z" fill="currentColor"/></svg>',
+};
+const formatTargetValue = (ev, value) =>
+  ev.type === 'speed' ? `${value} km/h`
+    : isTimedEvent(ev) ? formatShortTime(value)
+    : `${formatScore(value)} pts`;
+const eventTagline = (ev) => {
+  if (isLoopEvent(ev)) return `${ev.laps} LAPS`;
+  if (ev.type === 'rally') return `${ev.splits?.length || 3} SPLITS`;
+  if (ev.type === 'timeattack') return 'AGAINST THE CLOCK';
+  if (ev.type === 'hillclimb') return 'TIME ATTACK';
+  if (ev.type === 'drift') return `${ev.duration} SEC`;
+  if (ev.type === 'speed') return 'TOP SPEED';
+  return 'POINT TO POINT';
+};
+const eventListSub = (ev) => {
+  if (ev.type === 'circuit') return `${ev.laps} laps · ${ev.carClass}`;
+  if (ev.type === 'drift') return `${ev.duration}s · ${ev.carClass}`;
+  if (ev.type === 'speed') return `${ev.carClass} · Gold ${ev.targets.gold} km/h`;
+  if (isTimedEvent(ev)) return `${ev.carClass} · Gold ${formatShortTime(ev.targets.gold)}`;
+  return `${ev.carClass} · Sprint`;
+};
+const eventMapGlyph = (ev) => {
+  if (ev.type === 'rally') return 'R';
+  if (ev.type === 'timeattack') return 'T';
+  if (ev.type === 'hillclimb') return '▲';
+  if (ev.type === 'speed') return '»';
+  if (ev.type === 'drift') return '◇';
+  if (ev.type === 'circuit') return '○';
+  return '➤';
 };
 const SURFACE_LABELS = {
   asphalt: 'ASPHALT', gravel: 'GRAVEL', grass: 'GRASS', lavender: 'LAVENDER',
@@ -671,9 +702,8 @@ function removeRivals() {
 // ---------------------------------------------------------------------------
 function makeTargetsHTML(ev) {
   if (ev.targets) {
-    const fmt = (v) => ev.type === 'speed' ? `${v} km/h` : ev.type === 'hillclimb' ? formatShortTime(v) : `${formatScore(v)} pts`;
     return ['gold', 'silver', 'bronze'].map((t) =>
-      `<div class="target-row ${t}" data-tier="${t}"><i></i><span class="tr-name">${t.toUpperCase()}</span><span class="tr-need">${fmt(ev.targets[t])}</span><span class="tr-cur">—</span></div>`
+      `<div class="target-row ${t}" data-tier="${t}"><i></i><span class="tr-name">${t.toUpperCase()}</span><span class="tr-need">${formatTargetValue(ev, ev.targets[t])}</span><span class="tr-cur">—</span></div>`
     ).join('');
   }
   return `
@@ -718,6 +748,7 @@ function startEvent(id) {
     topSpeed: 0, rivals: null, playerRank: null, playerFinishTime: null,
     finishDelay: 0, resultsShown: false,
     driftScore: 0, driftStreak: 0, driftCombo: 1, driftGrace: 0,
+    splitDone: 0, splitTimes: [],
   };
 
   const start = eventStartPlacement(ev, ed);
@@ -786,7 +817,7 @@ function updateRaceProgress() {
   if (!ed.route.closed) race.playerDist = clamp(race.playerDist, 0, ed.totalLen + 80);
   else race.playerDist = clamp(race.playerDist, 0, ed.totalLen);
 
-  if (race.ev.type === 'circuit') {
+  if (isLoopEvent(race.ev)) {
     const completed = Math.floor(race.playerDist / L + 1e-6);
     if (completed > race.lapsDone) {
       const lapTime = race.raceTime - race.lapStart;
@@ -799,6 +830,15 @@ function updateRaceProgress() {
       }
     }
   }
+
+  if (race.ev.type === 'rally' && Array.isArray(race.ev.splits)) {
+    while (race.splitDone < race.ev.splits.length && race.playerDist >= ed.totalLen * race.ev.splits[race.splitDone]) {
+      race.splitTimes.push(race.raceTime);
+      race.splitDone++;
+      toast(`SPLIT ${race.splitDone} / ${race.ev.splits.length}`, formatTime(race.raceTime), race.ev.accent, 1800);
+      audio.beep(820 + race.splitDone * 90, 0.1, 0.08, 'triangle');
+    }
+  }
 }
 
 function finishRace() {
@@ -809,7 +849,7 @@ function finishRace() {
     race.playerRank = 1 + race.rivals.filter((r) => r.finished).length;
   }
   hideCountdown();
-  if (race.ev.type === 'drift' || race.ev.type === 'speed' || race.ev.type === 'hillclimb') {
+  if (race.ev.type === 'drift' || race.ev.type === 'speed' || isTimedEvent(race.ev)) {
     audio.success();
   }
   // hold the car straight-ish
@@ -819,7 +859,7 @@ function finishRace() {
 function medalForTargets(ev, value) {
   const t = ev.targets;
   if (!t) return { tier: null };
-  if (ev.type === 'hillclimb') {
+  if (isTimedEvent(ev)) {
     if (value <= t.gold) return { tier: 'gold' };
     if (value <= t.silver) return { tier: 'silver' };
     if (value <= t.bronze) return { tier: 'bronze' };
@@ -836,7 +876,7 @@ function currentRaceMetric() {
   if (!race) return 0;
   if (race.ev.type === 'drift') return race.driftScore;
   if (race.ev.type === 'speed') return race.raceTime > 0.25 ? (race.ed.sliceLen / race.raceTime) * 3.6 : 0;
-  if (race.ev.type === 'hillclimb') return race.raceTime;
+  if (isTimedEvent(race.ev)) return race.raceTime;
   return 0;
 }
 
@@ -860,7 +900,7 @@ function showResults() {
     medalMain = String(place);
     medalSmall = 'PLACE';
     statRows.push(['FINISH TIME', formatTime(race.playerFinishTime ?? race.raceTime)]);
-    if (ev.type === 'circuit' && race.bestLap != null) statRows.push(['BEST LAP', formatTime(race.bestLap)]);
+    if (isLoopEvent(ev) && race.bestLap != null) statRows.push(['BEST LAP', formatTime(race.bestLap)]);
     statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
     statRows.push(['GRID', `${place} of ${ev.rivals + 1}`]);
   } else {
@@ -873,6 +913,22 @@ function showResults() {
     if (ev.type === 'hillclimb') {
       headline = tier === 'gold' ? 'The mountain bowed to you.' : tier === 'silver' ? 'A strong climb up Ventoux.' : tier === 'bronze' ? 'Bronze on the slopes.' : 'The mountain wins this time.';
       statRows.push(['CLIMB TIME', formatTime(race.raceTime)]);
+      statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
+      statRows.push(['GOLD TARGET', formatShortTime(ev.targets.gold)]);
+    } else if (ev.type === 'rally') {
+      headline = tier === 'gold' ? 'A stage worthy of the rally.' : tier === 'silver' ? 'Quick and committed through the stage.' : tier === 'bronze' ? 'Bronze pace across the stage.' : 'The stage clock was too quick this run.';
+      statRows.push(['STAGE TIME', formatTime(race.raceTime)]);
+      statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
+      statRows.push(['SPLITS', race.splitTimes.length ? race.splitTimes.map((s) => formatShortTime(s)).join(' · ') : '—']);
+      statRows.push(['GOLD TARGET', formatShortTime(ev.targets.gold)]);
+    } else if (ev.type === 'timeattack') {
+      headline = tier === 'gold' ? 'Dialled in and against the clock.' : tier === 'silver' ? 'A tidy lap, just shy of gold.' : tier === 'bronze' ? 'Bronze time on the board.' : 'More laps needed to beat the clock.';
+      if (isLoopEvent(ev)) {
+        statRows.push(['TOTAL TIME', formatTime(race.raceTime)]);
+        if (race.bestLap != null) statRows.push(['BEST LAP', formatTime(race.bestLap)]);
+      } else {
+        statRows.push(['FINISH TIME', formatTime(race.raceTime)]);
+      }
       statRows.push(['TOP SPEED', `${Math.round(race.topSpeed)} km/h`]);
       statRows.push(['GOLD TARGET', formatShortTime(ev.targets.gold)]);
     } else if (ev.type === 'speed') {
@@ -1054,7 +1110,7 @@ function updateFreeHud() {
     const d = ne.dist;
     dom.neDist.textContent = d > 950 ? `${(d / 1000).toFixed(2)} km` : `${Math.round(d)} m`;
     dom.neName.textContent = ev.name;
-    dom.neTag.textContent = `${ev.tag} · ${ev.type === 'circuit' ? ev.laps + ' LAPS' : ev.type === 'drift' ? ev.duration + ' SEC' : 'SPRINT'}`;
+    dom.neTag.textContent = `${ev.tag} · ${eventTagline(ev)}`;
     dom.neIcon.innerHTML = EVENT_ICONS[ev.icon] || '';
     dom.neIcon.style.color = ev.accent;
     dom.neIcon.style.background = ev.accent + '22';
@@ -1176,11 +1232,15 @@ function updateHud(dt) {
   } else if (game.mode === 'event' && race) {
     const ev = race.ev;
     const displayLap = Math.min(ev.laps || 1, race.lapsDone + 1);
-    if (ev.type === 'circuit') {
-      setText(dom.raceLap, 'raceLap', `LAP ${displayLap}/${ev.laps}`);
+    if (isLoopEvent(ev)) {
+      const lapPrefix = ev.type === 'circuit' ? 'LAP' : 'TIME ATTACK · LAP';
+      setText(dom.raceLap, 'raceLap', `${lapPrefix} ${displayLap}/${ev.laps}`);
     } else if (ev.type === 'drift') {
       setText(dom.raceLap, 'raceLap', `DRIFT · ${Math.max(0, Math.ceil(ev.duration - race.raceTime))}s`);
-    } else if (ev.type === 'hillclimb') setText(dom.raceLap, 'raceLap', 'TIME ATTACK');
+    } else if (ev.type === 'rally') {
+      const pct = clamp(Math.round((race.playerDist / Math.max(1, race.ed.totalLen)) * 100), 0, 100);
+      setText(dom.raceLap, 'raceLap', `RALLY · ${pct}%`);
+    } else if (ev.type === 'hillclimb' || ev.type === 'timeattack') setText(dom.raceLap, 'raceLap', 'TIME ATTACK');
     else if (ev.type === 'speed') setText(dom.raceLap, 'raceLap', 'SPEED ZONE');
     else setText(dom.raceLap, 'raceLap', 'SPRINT');
     setText(dom.raceTime, 'raceTime', formatTime(race.phase === 'countdown' ? 0 : race.raceTime));
@@ -1205,7 +1265,7 @@ function updateRacePanels() {
         const t = row.dataset.tier;
         const need = ev.targets[t];
         let reached, curText;
-        if (ev.type === 'hillclimb') {
+        if (isTimedEvent(ev)) {
           reached = metric > 0 && metric <= need;
           curText = metric > 0 ? formatShortTime(metric) : '—';
         } else if (ev.type === 'speed') {
@@ -1374,8 +1434,7 @@ function drawMinimap() {
     ctx.fillStyle = '#0a1020';
     ctx.font = `800 ${13 / sc}px Manrope, sans-serif`;
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const letter = ev.type === 'hillclimb' ? '▲' : ev.type === 'speed' ? '»' : ev.type === 'drift' ? '◇' : ev.type === 'circuit' ? '○' : '➤';
-    ctx.fillText(letter, info.x, info.z + 1 / sc);
+    ctx.fillText(eventMapGlyph(ev), info.x, info.z + 1 / sc);
   }
 
   // rivals
@@ -1447,11 +1506,7 @@ const mapCtx = dom.mapCanvas.getContext('2d');
 
 function buildEventListStatic() {
   dom.eventList.innerHTML = EVENTS.map((ev) => {
-    const sub = ev.type === 'circuit' ? `${ev.laps} laps · ${ev.carClass}`
-      : ev.type === 'drift' ? `${ev.duration}s · ${ev.carClass}`
-      : ev.type === 'hillclimb' ? `${ev.carClass} · ${ev.targets ? 'Gold ' + formatShortTime(ev.targets.gold) : ''}`
-      : ev.type === 'speed' ? `${ev.carClass} · Gold ${ev.targets.gold} km/h`
-      : `${ev.carClass} · Sprint`;
+    const sub = eventListSub(ev);
     return `<button class="ev-card" data-id="${ev.id}" style="--accent:${ev.accent}">
       <span class="ev-ico">${EVENT_ICONS[ev.icon] || ''}</span>
       <span class="ev-body"><span class="ev-tag">${ev.tag}</span><b>${ev.name}</b><small>${sub}</small></span>
@@ -1466,16 +1521,15 @@ function renderEventList() {
 
 function eventTargetsLabel(ev) {
   if (!ev.targets) return '';
-  const fmt = (v) => ev.type === 'speed' ? `${v} km/h` : ev.type === 'hillclimb' ? formatShortTime(v) : `${formatScore(v)} pts`;
   return ['gold', 'silver', 'bronze'].map((t) =>
-    `<div class="ed-target ${t}"><i></i><span>${t.toUpperCase()}</span><b>${fmt(ev.targets[t])}</b></div>`
+    `<div class="ed-target ${t}"><i></i><span>${t.toUpperCase()}</span><b>${formatTargetValue(ev, ev.targets[t])}</b></div>`
   ).join('');
 }
 
 function renderEventDetail() {
   const ev = EVENTS.find((e) => e.id === mapState.selected) || EVENTS[0];
   const ed = game.eventData[ev.id];
-  const distKm = ((ev.type === 'circuit' ? ed.sliceLen * ev.laps : ed.sliceLen) / 1000).toFixed(1);
+  const distKm = (ed.totalLen / 1000).toFixed(1);
   dom.eventDetail.style.setProperty('--accent', ev.accent);
   dom.eventDetail.innerHTML = `
     <div class="ed-top">
@@ -1488,7 +1542,7 @@ function renderEventDetail() {
       <div><small>ROUTE</small><b>${distKm} km</b></div>
       <div><small>REWARD</small><b>${fmtInt(ev.reward)} CR</b></div>
     </div>
-    ${ev.targets ? `<div class="ed-targets-head">MEDAL TARGETS</div><div class="ed-targets">${eventTargetsLabel(ev)}</div>` : `<div class="ed-targets-head">GRID</div><div class="ed-grid-note">${ev.rivals} rivals · ${ev.type === 'circuit' ? ev.laps + ' laps' : 'point to point'} · finish on the podium for the full reward</div>`}
+    ${ev.targets ? `<div class="ed-targets-head">MEDAL TARGETS</div><div class="ed-targets">${eventTargetsLabel(ev)}</div>` : `<div class="ed-targets-head">GRID</div><div class="ed-grid-note">${ev.rivals} rivals · ${isLoopEvent(ev) ? ev.laps + ' laps' : 'point to point'} · finish on the podium for the full reward</div>`}
     <div class="ed-route-name"><i></i>${ed.route.name}</div>
     <button class="btn-primary ed-enter" id="ed-enter"><span>Enter Event</span><svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12h12m-5-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   `;
@@ -1579,6 +1633,10 @@ const MAP_LABEL_OFFSETS = {
   'mont-ventoux': [74, -32],
   'lavender-drift': [-76, -14],
   'vallee-speed': [84, 6],
+  'garrigue-rally': [34, -38],
+  'village-rally': [-46, -34],
+  'lavender-time-attack': [38, 32],
+  'vallee-time-attack': [-28, 38],
 };
 function mapTransform() {
   const W = mapState.w, H = mapState.h;
@@ -1751,8 +1809,7 @@ function drawFullMap() {
     ctx.strokeStyle = '#0a1020'; ctx.lineWidth = 2.5; ctx.stroke();
     ctx.fillStyle = '#0a1020';
     ctx.font = '800 12.5px Manrope, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    const letter = ev.type === 'hillclimb' ? '▲' : ev.type === 'speed' ? '»' : ev.type === 'drift' ? '◇' : ev.type === 'circuit' ? '○' : '➤';
-    ctx.fillText(letter, px, pz + 1);
+    ctx.fillText(eventMapGlyph(ev), px, pz + 1);
   }
   // event labels (drawn after all pins so they stay legible)
   for (const ev of EVENTS) {
