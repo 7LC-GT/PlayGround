@@ -97,6 +97,7 @@ export const EVENTS = [
     reward: 3500,
     desc: 'Two laps of the classic lavender loop. Fast sweepers, a tight village-free rhythm and a festival crowd waiting on the start straight.',
     carClass: 'A 800',
+    vehicle: 'vanguard',
   },
   {
     id: 'village-sprint',
@@ -113,6 +114,7 @@ export const EVENTS = [
     reward: 4200,
     desc: 'Launch from the Festival and blast east through sunflowers and vineyards before threading the stone streets of Lumière.',
     carClass: 'A 800',
+    vehicle: 'vanguard',
   },
   {
     id: 'vineyard-rush',
@@ -129,6 +131,7 @@ export const EVENTS = [
     reward: 5000,
     desc: 'A high-speed dash from the vineyards, through the village and across the northern ridge to the gates of the Château.',
     carClass: 'A 800',
+    vehicle: 'vanguard',
   },
   {
     id: 'mont-ventoux',
@@ -145,6 +148,7 @@ export const EVENTS = [
     reward: 3000,
     desc: 'A solitary charge up the mountain road. Carry speed through the switchbacks and beat the clock to earn gold.',
     carClass: 'TIME ATTACK',
+    vehicle: 'kestrel-r',
     targets: { gold: 52, silver: 62, bronze: 76 },
   },
   {
@@ -162,6 +166,7 @@ export const EVENTS = [
     reward: 2800,
     desc: 'Slide through the sweeping curves west of the Festival. Hold a clean angle, string drifts together and bank 28,000 points for gold.',
     carClass: 'STYLE',
+    vehicle: 'vanguard',
     duration: 65,
     targets: { gold: 28000, silver: 16000, bronze: 8000 },
   },
@@ -180,6 +185,7 @@ export const EVENTS = [
     reward: 2600,
     desc: 'Flat out from the Festival through the southern sweepers. Average 138 km/h across the zone to take gold.',
     carClass: 'SPEED',
+    vehicle: 'vanguard',
     targets: { gold: 138, silver: 120, bronze: 102 },
   },
   {
@@ -197,6 +203,7 @@ export const EVENTS = [
     reward: 4500,
     desc: 'A point-to-point rally blast across the garrigue and northern ridge. Clean lines through the fast sweepers and three stage splits decide your medal.',
     carClass: 'RALLY',
+    vehicle: 'vanguard',
     splits: [0.25, 0.5, 0.75],
     targets: { gold: 62, silver: 74, bronze: 90 },
   },
@@ -215,6 +222,7 @@ export const EVENTS = [
     reward: 5600,
     desc: 'A long rally stage from the northern lanes, around the western vineyards and home to the Festival. Smooth pace and a clean run pay off over raw aggression.',
     carClass: 'RALLY',
+    vehicle: 'vanguard',
     splits: [0.25, 0.5, 0.75],
     targets: { gold: 86, silver: 102, bronze: 124 },
   },
@@ -233,6 +241,7 @@ export const EVENTS = [
     reward: 3800,
     desc: 'Two clean laps of the Lavender loop against the clock. Build rhythm through the sweeper sequence, bank a fast lap and chase the gold target.',
     carClass: 'TIME ATTACK',
+    vehicle: 'kestrel-r',
     targets: { gold: 88, silver: 102, bronze: 120 },
   },
   {
@@ -250,16 +259,61 @@ export const EVENTS = [
     reward: 4600,
     desc: 'A standing-start time attack through the southern vineyards and into the village lanes. One clean flying run; the clock starts on GO and stops at the line.',
     carClass: 'TIME ATTACK',
+    vehicle: 'kestrel-r',
     targets: { gold: 68, silver: 80, bronze: 96 },
   },
 ];
 
 export const CAR_MODELS = {
+  // Legacy default handle kept for compatibility with existing setups.
   player: {
+    id: 'kestrel-r',
     name: '2013 Kestrel R',
     model: 'kestrel-r',
     color: 0x8a1322, stripe: 0xf4f1e8, accent: 0xd7b56d,
     plate: 'KESTREL · FR',
+  },
+  vehicles: {
+    'kestrel-r': {
+      id: 'kestrel-r',
+      name: '2013 Kestrel R',
+      shortName: 'Kestrel R',
+      model: 'kestrel-r',
+      color: 0x8a1322, stripe: 0xf4f1e8, accent: 0xd7b56d,
+      plate: 'KESTREL · FR',
+      price: 0,
+      role: 'TIME ATTACK',
+      roleNote: 'Time Attack events only',
+      spec: 'V12 · Time Attack',
+      metaLabel: '2013 Kestrel R · V12',
+      desc: 'The established time-attack weapon. A low, wide mid-engine V12 wrapped in carbon aero, a swan-neck wing and a remastered cockpit built for clean laps.',
+      stats: [
+        ['POWER', '620 hp'],
+        ['0–100', '3.1 s'],
+        ['TOP SPEED', '318 km/h'],
+        ['DRIVE', 'RWD'],
+      ],
+    },
+    vanguard: {
+      id: 'vanguard',
+      name: '2018 Veltrix Vanguard',
+      shortName: 'Vanguard',
+      model: 'vanguard',
+      color: 0x1c54c4, stripe: 0xf4f1e8, accent: 0xd7b56d,
+      plate: 'VANGUARD · FR',
+      price: 20000,
+      role: 'RALLY · RACING',
+      roleNote: 'Rally & racing events',
+      spec: 'V10 · Rally / Racing',
+      metaLabel: '2018 Veltrix Vanguard · V10',
+      desc: 'A rally-bred supercar with a detailed V10 bay, quick-release bodywork and a full cockpit. Purposeful on gravel stages and devastating through the valley races.',
+      stats: [
+        ['POWER', '680 hp'],
+        ['0–100', '2.9 s'],
+        ['TOP SPEED', '330 km/h'],
+        ['DRIVE', 'AWD'],
+      ],
+    },
   },
 };
 

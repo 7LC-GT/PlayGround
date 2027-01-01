@@ -18,6 +18,7 @@ const CAR_MODEL_FILES = {
   'nocturne-race': 'models/nocturne-race.glb',
   'nocturne-street': 'models/nocturne-street.glb',
   'kestrel-r': 'models/kestrel-r.glb',
+  vanguard: 'models/vanguard.glb',
 };
 const KESTREL_TEXTURE_FILES = {
   body: 'models/kestrel/body.webp',
@@ -45,7 +46,7 @@ function toCheapCarMaterial(mat) {
     emissiveMap: mat.emissiveMap || null, alphaTest: mat.alphaTest || 0,
   };
   let cheap;
-  const glossy = /Paint|Glass|Rim|Tyre|Carbon|Accent|BodyOpaque|WheelSpin|Leather|Metal/i.test(name);
+  const glossy = /Paint|Glass|Rim|Tyre|Carbon|Accent|BodyOpaque|WheelSpin|Leather|Metal|Chrome|Caliper|Rubber/i.test(name);
   if (glossy) {
     cheap = new THREE.MeshPhongMaterial({
       ...common, shininess: /Paint|Glass/i.test(name) ? 90 : 42,
@@ -311,7 +312,9 @@ export function preloadCarModels() {
       try {
         const template = key === 'kestrel-r'
           ? await loadKestrelTemplate(loader, base)
-          : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
+          : key === 'vanguard'
+            ? { kind: 'vanguard', scene: (await loader.loadAsync(`${base}${file}`)).scene }
+            : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
         carTemplates.set(key, template);
       } catch (err) {
         console.warn(`[Car model] Could not load ${key}, using fallback model.`, err);
@@ -461,8 +464,166 @@ function createKestrelCarModel(template, opts = {}) {
   };
 }
 
+// 2018 Veltrix Vanguard: the converted VANGUARD-F asset keeps its full
+// cockpit, detailed engine bay, separate spinning wheels and fixed calipers.
+function createVanguardCarModel(template, opts = {}) {
+  const root = template.scene.clone(true);
+  const baseMats = new Map();
+  template.scene.traverse((o) => {
+    if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
+  });
+  const ownedMats = new Set();
+  const fit = (mat, clone = false) => {
+    let m = clone ? mat.clone() : mat;
+    if (clone) ownedMats.add(m);
+    if (lowSpecCars) {
+      const cheap = toCheapCarMaterial(m);
+      if (cheap !== m) {
+        ownedMats.delete(m);
+        m.dispose();
+        ownedMats.add(cheap);
+        return cheap;
+      }
+    }
+    return m;
+  };
+
+  const { color = 0x1c54c4 } = opts;
+  const paintSource = baseMats.get('Paint') || new THREE.MeshPhysicalMaterial({
+    color, metalness: 0.72, roughness: 0.22, clearcoat: 1, clearcoatRoughness: 0.06,
+  });
+  const paint = fit(paintSource, true);
+  paint.name = 'Paint';
+  paint.color.set(color);
+  if (lowSpecCars) {
+    paint.emissive = paint.color.clone().multiplyScalar(0.18);
+    paint.needsUpdate = true;
+  }
+
+  const headMat = fit(baseMats.get('Headlight')?.clone() || new THREE.MeshStandardMaterial({
+    color: 0xe8f2ff, emissive: 0xd6e8ff,
+  }), false);
+  if (!ownedMats.has(headMat)) ownedMats.add(headMat);
+  headMat.name = 'Headlight';
+  headMat.emissiveIntensity = 5.2;
+  const tailMat = fit(baseMats.get('Taillight')?.clone() || new THREE.MeshStandardMaterial({
+    color: 0x5c0606, emissive: 0xff1a12,
+  }), false);
+  if (!ownedMats.has(tailMat)) ownedMats.add(tailMat);
+  tailMat.name = 'Taillight';
+  tailMat.emissiveIntensity = 2.8;
+  const amberMat = fit(baseMats.get('Indicator')?.clone() || new THREE.MeshStandardMaterial({
+    color: 0xffa63a, emissive: 0xff7a1a,
+  }), false);
+  if (!ownedMats.has(amberMat)) ownedMats.add(amberMat);
+  amberMat.name = 'Indicator';
+  amberMat.emissiveIntensity = 1.7;
+
+  const glassSource = baseMats.get('Glass') || new THREE.MeshPhysicalMaterial({
+    color: 0x0a1822, transparent: true, opacity: 0.58, roughness: 0.05,
+  });
+  const glass = fit(glassSource, false);
+  if (!ownedMats.has(glass)) ownedMats.add(glass);
+  glass.name = 'Glass';
+  glass.depthWrite = false;
+  glass.needsUpdate = true;
+
+  // Stand-ins for the legacy update paths (the Vanguard has one combined
+  // headlamp assembly and no separate reverse/DRL lenses).
+  const drlMat = new THREE.MeshStandardMaterial({ name: 'DRL', color: 0x000000, roughness: 0.45 });
+  const reverseMat = new THREE.MeshStandardMaterial({ name: 'Reverse', color: 0x000000, roughness: 0.45 });
+  ownedMats.add(drlMat);
+  ownedMats.add(reverseMat);
+
+  // Slight self-lit base keeps the dark cabin trims readable at dusk and in
+  // the cockpit camera without washing out the dashboard shapes.
+  const interiorTune = {
+    InteriorLeather: [0x15171c, 0.55],
+    InteriorAlcantara: [0x1a1e26, 0.5],
+    InteriorTrim: [0x0c0e12, 0.6],
+    InteriorAccent: [0x17356f, 0.75],
+    Chrome: [0x24272d, 0.25],
+    DarkMetal: [0x15181d, 0.25],
+  };
+
+  const overrides = new Map([
+    ['Paint', paint],
+    ['Headlight', headMat],
+    ['Taillight', tailMat],
+    ['Indicator', amberMat],
+  ]);
+  const cheapCache = new Map();
+  const tuned = new Set();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mat = o.material;
+    const name = mat?.name || '';
+    if (overrides.has(name)) o.material = overrides.get(name);
+    else if (lowSpecCars && mat) {
+      let cm = cheapCache.get(mat);
+      if (!cm) {
+        cm = toCheapCarMaterial(mat);
+        if (cm !== mat) ownedMats.add(cm);
+        cheapCache.set(mat, cm);
+      }
+      o.material = cm;
+    } else if (mat && interiorTune[name] && !tuned.has(mat)) {
+      const [em, inten] = interiorTune[name];
+      mat.emissive = new THREE.Color(em);
+      mat.emissiveIntensity = inten;
+      mat.needsUpdate = true;
+      tuned.add(mat);
+    }
+    const noShadow = name === 'Glass' || name === 'Headlight' || name === 'Taillight'
+      || name === 'Indicator' || name === 'LicensePlate';
+    o.castShadow = !noShadow;
+    o.receiveShadow = false;
+    if (name === 'Glass') o.renderOrder = 2;
+    o.userData.castShadow = o.castShadow;
+  });
+
+  const body = root.getObjectByName('Body') || root;
+  const wheels = [];
+  const wheelDefs = [
+    ['FL', true, -1], ['FR', true, 1], ['RL', false, -1], ['RR', false, 1],
+  ];
+  for (const [name, front, outer] of wheelDefs) {
+    const pivot = root.getObjectByName(`Wheel${name}`);
+    const spin = root.getObjectByName(`Wheel${name}_Spin`);
+    if (pivot && spin) wheels.push({ pivot, spin, outer, front });
+  }
+
+  const steeringSpin = root.getObjectByName('SteeringSpin');
+  const steering = steeringSpin ? { spin: steeringSpin } : null;
+
+  // Soft cabin fill light for the driver's footwell and dashboard.
+  const cabinLight = new THREE.PointLight(0xffd7b4, lowSpecCars ? 0.45 : 0.55, 2.6, 2);
+  cabinLight.position.set(0.42, 0.95, 0.02);
+  body.add(cabinLight);
+
+  return {
+    root, body, wheels,
+    mats: {
+      paint, tailMat, reverseMat, headMat, drlMat, glass,
+      accentMat: baseMats.get('Caliper') || paint, amberMat,
+    },
+    dims: { length: 4.64, width: 1.98, height: 1.24 },
+    steering,
+    camProfile: {
+      hood: { z: 0.88, y: 0.78 },
+      interior: { x: -0.42, z: -0.16, y: 0.88 },
+      cinematic: { dist: 7.4, height: 1.22, lookY: 0.46 },
+    },
+    dispose() {
+      for (const m of ownedMats) m.dispose();
+      cabinLight.dispose?.();
+    },
+  };
+}
+
 function createLoadedCarModel(template, opts = {}) {
   if (template.kind === 'kestrel') return createKestrelCarModel(template, opts);
+  if (template.kind === 'vanguard') return createVanguardCarModel(template, opts);
   const { color = 0x1747c8 } = opts;
   const root = template.scene.clone(true);
 

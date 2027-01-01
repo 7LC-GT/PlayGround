@@ -32,6 +32,10 @@ const COARSE = TOUCH_UI;
 if (TOUCH_UI) document.documentElement.classList.add('touch-ui');
 const show = (el, on) => el && el.classList.toggle('hidden', !on);
 const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
+const VEHICLES = CAR_MODELS.vehicles;
+const DEFAULT_VEHICLE_ID = CAR_MODELS.player.model || 'kestrel-r';
+const PROFILE_KEY = 'horizons-profile-v1';
+const eventVehicleId = (ev) => ev.vehicle || ((ev.type === 'timeattack' || ev.type === 'hillclimb') ? 'kestrel-r' : 'vanguard');
 
 const EVENT_ICONS = {
   circuit: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 4a8 8 0 1 0 8 8h-3a5 5 0 1 1-5-5V4Z" fill="currentColor"/></svg>',
@@ -89,14 +93,15 @@ const GEAR_LABELS = null;
 const dom = {
   loader: $('loader'), fatal: $('fatal'), hud: $('hud'), menu: $('menu'),
   speed: $('speed-val'), gear: $('gear-val'), rpm: $('rpm-val'), rpmArc: $('rpm-arc'), rpmTicks: $('rpm-ticks'),
-  surface: $('surface-val'), region: $('region-name'), credits: $('credits-val'),
+  surface: $('surface-val'), region: $('region-name'), credits: $('credits-val'), carMeta: $('car-meta-label'), menuCredits: $('menu-credits-val'), menuGarageCar: $('menu-garage-car'),
   freePanel: $('free-panel'), racePanel: $('race-panel'), eventHud: $('event-hud'),
   raceTag: $('race-tag'), raceName: $('race-name'), raceLap: $('race-lap'), raceTime: $('race-time'),
   nextEvent: $('next-event'), neDist: $('ne-dist'), neIcon: $('ne-icon'), neName: $('ne-name'), neTag: $('ne-tag'), neArrow: $('ne-arrow'),
   skillMult: $('skill-mult'), skillScore: $('skill-score'), skillSub: $('skill-sub'), skillChain: $('skill-chain'),
   leaderboard: $('leaderboard'), targets: $('targets'),
   minimap: $('minimap'), prompt: $('prompt'), promptEvent: $('prompt-event'), promptKey: $('prompt-key'), countdown: $('countdown'), toasts: $('toasts'),
-  audioBtn: $('audio-btn'), mapBtn: $('map-btn'), cameraBtn: $('camera-btn'), cameraLabel: $('camera-label'), cameraHint: $('camera-hint'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'),
+  audioBtn: $('audio-btn'), mapBtn: $('map-btn'), cameraBtn: $('camera-btn'), cameraLabel: $('camera-label'), cameraHint: $('camera-hint'), startBtn: $('start-btn'), menuMapBtn: $('menu-map-btn'), menuGarageBtn: $('menu-garage-btn'),
+  garageOverlay: $('garage-overlay'), garageList: $('garage-list'), garageCredits: $('garage-credits-val'), garageClose: $('garage-close'), pauseGarageBtn: $('pause-garage-btn'),
   weatherChip: $('weather-chip'), weatherIcon: $('weather-icon'), weatherName: $('weather-name'), weatherNext: $('weather-next'),
   mapOverlay: $('map-overlay'), mapClose: $('map-close'), eventList: $('event-list'), mapCanvas: $('map-canvas'),
   eventDetail: $('event-detail'), mapWrap: document.querySelector('.map-canvas-wrap'),
@@ -135,6 +140,9 @@ let scene = null;
 let weather = null;
 let ambientRacers = null;
 let traffic = null;
+let ownedVehicles = new Set([DEFAULT_VEHICLE_ID]);
+let selectedVehicleId = DEFAULT_VEHICLE_ID;
+const garageState = { open: false, pausedGame: false, returnToResults: false };
 
 // Camera
 const cam = {
@@ -167,6 +175,216 @@ const camModes = [
   { name: 'Interior', dist: 0, height: 0, ahead: 4.8, fov: 68, side: 0 },
   { name: 'Cinematic', dist: 7.8, height: 1.35, ahead: 0, fov: 46, side: 0 },
 ];
+
+// ---------------------------------------------------------------------------
+// Player profile: credits, owned vehicles and selection persist locally
+// ---------------------------------------------------------------------------
+function loadProfile() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PROFILE_KEY) || 'null');
+    if (!saved || typeof saved !== 'object') return;
+    if (Number.isFinite(saved.credits)) game.credits = Math.max(0, Math.round(saved.credits));
+    ownedVehicles = new Set([DEFAULT_VEHICLE_ID]);
+    if (Array.isArray(saved.ownedVehicles)) {
+      for (const id of saved.ownedVehicles) {
+        if (VEHICLES[id]) ownedVehicles.add(id);
+      }
+    }
+    if (typeof saved.selectedVehicle === 'string' && VEHICLES[saved.selectedVehicle] && ownedVehicles.has(saved.selectedVehicle)) {
+      selectedVehicleId = saved.selectedVehicle;
+    }
+  } catch (_) {}
+}
+
+function saveProfile() {
+  try {
+    localStorage.setItem(PROFILE_KEY, JSON.stringify({
+      credits: Math.round(game.credits),
+      ownedVehicles: [...ownedVehicles],
+      selectedVehicle: selectedVehicleId,
+    }));
+  } catch (_) {}
+}
+
+function updateCarMeta() {
+  const cfg = VEHICLES[selectedVehicleId] || VEHICLES[DEFAULT_VEHICLE_ID];
+  if (dom.carMeta) dom.carMeta.textContent = cfg.metaLabel || cfg.spec || cfg.name;
+  if (dom.menuGarageCar) dom.menuGarageCar.textContent = cfg.shortName || cfg.name;
+}
+
+function createPlayerVehicle(id = selectedVehicleId) {
+  const cfg = VEHICLES[id] || VEHICLES[DEFAULT_VEHICLE_ID];
+  const v = new Vehicle(scene, {
+    color: cfg.color, stripe: cfg.stripe, accent: cfg.accent, plate: cfg.plate,
+    model: cfg.model, isPlayer: true,
+  });
+  v.yOffset = 0.02;
+  v.vehicleId = cfg.id;
+  return v;
+}
+
+function applyPlayerVehicle(id, { persist = true, notify = false } = {}) {
+  const cfg = VEHICLES[id];
+  if (!cfg || !ownedVehicles.has(id) || !scene) return false;
+  if (player && player.vehicleId === id) {
+    selectedVehicleId = id;
+    updateCarMeta();
+    if (persist) saveProfile();
+    return true;
+  }
+  const old = player;
+  const physics = old?.physics || null;
+  const oldBodyY = old?.bodyY ?? 0;
+  const oldLight = old?.lightBoost ?? 0;
+  if (old) {
+    scene.remove(old.root);
+    old.model?.dispose?.();
+  }
+  const next = createPlayerVehicle(id);
+  if (physics) next.physics = physics;
+  next.bodyY = oldBodyY;
+  next.lightBoost = oldLight;
+  player = next;
+  selectedVehicleId = id;
+  player.sync(0, true);
+  updateCarMeta();
+  if (persist) saveProfile();
+  renderGarage();
+  renderEventList();
+  if (mapState.open) renderEventDetail();
+  if (notify) toast(`Now driving · ${cfg.name}`, cfg.spec, '#4ad9ff', 1900);
+  return true;
+}
+
+function selectVehicle(id, opts = {}) {
+  const cfg = VEHICLES[id];
+  if (!cfg) return false;
+  if (!ownedVehicles.has(id)) {
+    toast(`${cfg.name} locked`, `${fmtInt(cfg.price)} CR · purchase it in the garage`, '#ff8b4a', 2600);
+    return false;
+  }
+  if (race && race.phase !== 'finished') {
+    const reqId = eventVehicleId(race.ev);
+    if (id !== reqId) {
+      toast('Vehicle locked for this event', `${race.ev.name} runs the ${VEHICLES[reqId].name}`, '#ff8b4a', 2600);
+      return false;
+    }
+  }
+  return applyPlayerVehicle(id, { notify: !opts.silent });
+}
+
+function buyVehicle(id, opts = {}) {
+  const cfg = VEHICLES[id];
+  if (!cfg) return false;
+  if (ownedVehicles.has(id)) {
+    if (!opts.noSelect) selectVehicle(id, { silent: true });
+    return true;
+  }
+  if (game.credits < cfg.price) {
+    toast(`${cfg.name} · ${fmtInt(cfg.price)} CR`, `You need ${fmtInt(cfg.price - game.credits)} more CR`, '#ff8b4a', 2600);
+    return false;
+  }
+  game.credits -= cfg.price;
+  ownedVehicles.add(id);
+  const activeEvent = race && race.phase !== 'finished';
+  saveProfile();
+  updateCredits();
+  if (!activeEvent && !opts.noSelect) applyPlayerVehicle(id);
+  renderGarage();
+  renderEventList();
+  if (mapState.open) renderEventDetail();
+  if (!opts.silent) {
+    toast(`${cfg.name} purchased`, `− ${fmtInt(cfg.price)} CR · added to your garage`, '#ffd24a', 3400);
+  }
+  return true;
+}
+
+function renderGarage() {
+  if (!dom.garageList) return;
+  const ids = Object.keys(VEHICLES);
+  dom.garageList.innerHTML = ids.map((id) => {
+    const cfg = VEHICLES[id];
+    const owned = ownedVehicles.has(id);
+    const selected = selectedVehicleId === id;
+    const affordable = game.credits >= (cfg.price || 0);
+    const priceLabel = cfg.price > 0 ? `${fmtInt(cfg.price)} CR` : 'Included';
+    const deficit = Math.max(0, (cfg.price || 0) - game.credits);
+    const swatch = '#' + (cfg.color || 0x888888).toString(16).padStart(6, '0');
+    const stats = (cfg.stats || []).map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
+    let action;
+    if (!owned) {
+      action = `<button class="btn-primary garage-action" data-vehicle-action="buy" data-vehicle-id="${id}" ${affordable ? '' : 'disabled'}>
+        <span>${affordable ? `Buy · ${priceLabel}` : `Need ${fmtInt(deficit)} more CR`}</span>
+      </button>`;
+    } else if (selected) {
+      action = `<button class="btn-ghost garage-action is-selected" disabled><span>Selected · Active</span></button>`;
+    } else {
+      action = `<button class="btn-primary garage-action" data-vehicle-action="select" data-vehicle-id="${id}"><span>Select & Drive</span></button>`;
+    }
+    return `<article class="garage-car${owned ? ' owned' : ' locked'}${selected ? ' selected' : ''}" style="--car-color:${swatch}">
+      <div class="garage-car-head">
+        <div class="garage-car-swatch"><i></i></div>
+        <div class="garage-car-title">
+          <span class="garage-role">${cfg.role || ''}</span>
+          <h3>${cfg.name}</h3>
+          <p>${cfg.roleNote || ''}</p>
+        </div>
+        <span class="garage-status">${selected ? 'ACTIVE' : owned ? 'OWNED' : cfg.price > 0 ? `${priceLabel}` : 'OWNED'}</span>
+      </div>
+      <p class="garage-desc">${cfg.desc || ''}</p>
+      <div class="garage-stats">${stats}</div>
+      <div class="garage-car-foot">
+        <span class="garage-price">${owned ? (selected ? 'In your active slot' : 'In your garage') : `Price · ${priceLabel}`}</span>
+        ${action}
+      </div>
+    </article>`;
+  }).join('');
+  if (dom.garageCredits) dom.garageCredits.textContent = fmtInt(game.credits);
+}
+
+function openGarage() {
+  if (garageState.open || !dom.garageOverlay) return;
+  armGhostGuard(clearTouch());
+  if (mapState.open) closeMap(true, true);
+  garageState.open = true;
+  if (game.mode === 'results') {
+    garageState.returnToResults = true;
+    show(dom.resultsOverlay, false);
+  } else {
+    garageState.returnToResults = false;
+  }
+  if (game.mode === 'event' || game.mode === 'free') {
+    garageState.pausedGame = true;
+    game.paused = true;
+  }
+  show(dom.garageOverlay, true);
+  renderGarage();
+}
+
+function closeGarage(silent = false) {
+  if (!garageState.open) return;
+  garageState.open = false;
+  show(dom.garageOverlay, false);
+  if (garageState.pausedGame) {
+    garageState.pausedGame = false;
+    if ((game.mode === 'event' || game.mode === 'free') && !mapState.open && !document.querySelector('#pause-overlay:not(.hidden)')) {
+      game.paused = false;
+    }
+  }
+  if (garageState.returnToResults && game.mode === 'results') show(dom.resultsOverlay, true);
+  garageState.returnToResults = false;
+  if (!silent) audio.click();
+}
+
+function renderEventList() {
+  if (!dom.eventList) return;
+  for (const el of dom.eventList.children) {
+    const id = el.dataset.id;
+    const ev = EVENTS.find((e) => e.id === id);
+    el.classList.toggle('selected', id === mapState.selected);
+    el.classList.toggle('locked', !!ev && !ownedVehicles.has(eventVehicleId(ev)));
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Small UI helpers
@@ -258,13 +476,13 @@ async function boot() {
     // High-detail hero + traffic car assets
     await preloadCarModels();
 
+    // Persistent profile: credits, owned vehicles and active selection
+    loadProfile();
+
     // Player vehicle
-    const pm = CAR_MODELS.player;
-    player = new Vehicle(scene, {
-      color: pm.color, stripe: pm.stripe, accent: pm.accent, plate: pm.plate,
-      model: pm.model, isPlayer: true,
-    });
+    player = createPlayerVehicle(selectedVehicleId);
     player.yOffset = 0.02;
+    updateCarMeta();
     ambientRacers = new AmbientRacers(scene, world);
     traffic = new TrafficCars(scene, world);
 
@@ -297,11 +515,16 @@ async function boot() {
     startLoops(renderer, scene, camera);
     // Small debug / automation surface (used by the headless test harness).
     window.__DH = {
-      game, world, player, cam, renderer, scene, camera, startGame, startEvent, openMap, closeMap, togglePause,
+      game, world, cam, renderer, scene, camera, startGame, startEvent, openMap, closeMap, togglePause,
+      vehicles: VEHICLES, eventVehicleId, openGarage, closeGarage, selectVehicle, buyVehicle, renderGarage,
+      applyPlayerVehicle, saveProfile,
       goTo: (x, z, yaw = 0) => placePlayer(x, z, yaw, 0, true),
       tick: (dt = 1 / 60, n = 1) => { for (let i = 0; i < n; i++) updateFrame(dt); updateHud(0); drawMinimap(); },
       setWeather: (id, dur = 0) => weather.force(id, dur),
       weather, ambientRacers, traffic, toast, continueDriving, exitToFestival,
+      get player() { return player; },
+      get ownedVehicles() { return ownedVehicles; },
+      get selectedVehicleId() { return selectedVehicleId; },
       get race() { return race; },
       get input() { return input; },
       get skill() { return skill; },
@@ -793,12 +1016,22 @@ function eventStartPlacement(ev, ed) {
 
 function startEvent(id) {
   const ev = EVENTS.find((e) => e.id === id);
-  if (!ev) return;
+  if (!ev) return false;
   const ed = game.eventData[ev.id];
+  const reqId = eventVehicleId(ev);
+  if (!ownedVehicles.has(reqId)) {
+    const cfg = VEHICLES[reqId] || VEHICLES[DEFAULT_VEHICLE_ID];
+    unlockAudio();
+    toast(`${cfg.name} required`, `${fmtInt(cfg.price)} CR · purchase it in the garage to enter`, '#ff8b4a', 3200);
+    openGarage();
+    return false;
+  }
 
   // Leave any existing race cleanly
   if (race) { removeRivals(); }
   leaveResults(true);
+  race = null;
+  if (player.vehicleId !== reqId) applyPlayerVehicle(reqId, { persist: true });
   unlockAudio();
   audio.click();
 
@@ -853,6 +1086,7 @@ function startEvent(id) {
   updateCameraModeUi();
   setCountdown('3');
   toast(ev.name, `${ev.tag} · ${ev.carClass}`, ev.accent, 2400);
+  return true;
 }
 
 function updateRaceCountdown(dt) {
@@ -1262,7 +1496,11 @@ function updateWeatherChip(dt = 0) {
 }
 
 function updateCredits() {
-  dom.credits.textContent = fmtInt(game.credits);
+  const text = fmtInt(game.credits);
+  dom.credits.textContent = text;
+  if (dom.menuCredits) dom.menuCredits.textContent = text;
+  if (dom.garageCredits) dom.garageCredits.textContent = text;
+  saveProfile();
 }
 
 function updateHud(dt) {
@@ -1589,10 +1827,6 @@ function buildEventListStatic() {
   }).join('');
 }
 
-function renderEventList() {
-  for (const el of dom.eventList.children) el.classList.toggle('selected', el.dataset.id === mapState.selected);
-}
-
 function eventTargetsLabel(ev) {
   if (!ev.targets) return '';
   return ['gold', 'silver', 'bronze'].map((t) =>
@@ -1604,6 +1838,9 @@ function renderEventDetail() {
   const ev = EVENTS.find((e) => e.id === mapState.selected) || EVENTS[0];
   const ed = game.eventData[ev.id];
   const distKm = (ed.totalLen / 1000).toFixed(1);
+  const reqId = eventVehicleId(ev);
+  const reqCar = VEHICLES[reqId] || VEHICLES[DEFAULT_VEHICLE_ID];
+  const reqOwned = ownedVehicles.has(reqId);
   dom.eventDetail.style.setProperty('--accent', ev.accent);
   dom.eventDetail.innerHTML = `
     <div class="ed-top">
@@ -1616,12 +1853,19 @@ function renderEventDetail() {
       <div><small>ROUTE</small><b>${distKm} km</b></div>
       <div><small>REWARD</small><b>${fmtInt(ev.reward)} CR</b></div>
     </div>
+    <div class="ed-vehicle${reqOwned ? '' : ' locked'}">
+      <span><small>REQUIRED VEHICLE</small><b>${reqCar.name}</b></span>
+      <i>${reqOwned ? 'OWNED' : `${fmtInt(reqCar.price)} CR · LOCKED`}</i>
+    </div>
     ${ev.targets ? `<div class="ed-targets-head">MEDAL TARGETS</div><div class="ed-targets">${eventTargetsLabel(ev)}</div>` : `<div class="ed-targets-head">GRID</div><div class="ed-grid-note">${ev.rivals} rivals · ${isLoopEvent(ev) ? ev.laps + ' laps' : 'point to point'} · finish on the podium for the full reward</div>`}
     <div class="ed-route-name"><i></i>${ed.route.name}</div>
-    <button class="btn-primary ed-enter" id="ed-enter"><span>Enter Event</span><svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12h12m-5-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    <button class="btn-primary ed-enter${reqOwned ? '' : ' locked'}" id="ed-enter"><span>${reqOwned ? 'Enter Event' : `Unlock in Garage`}</span><svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 12h12m-5-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
   `;
   const btn = document.getElementById('ed-enter');
-  if (btn) btn.addEventListener('click', () => { unlockAudio(); audio.click(); enterEventFromMap(ev.id); });
+  if (btn) btn.addEventListener('click', () => {
+    unlockAudio(); audio.click();
+    if (reqOwned) enterEventFromMap(ev.id); else openGarage();
+  });
 }
 
 function selectMapEvent(id) {
@@ -1632,7 +1876,7 @@ function selectMapEvent(id) {
 }
 
 function openMap() {
-  if (mapState.open) return;
+  if (mapState.open || garageState.open) return;
   armGhostGuard(clearTouch());
   mapState.open = true;
   if (game.mode === 'results') {
@@ -1985,17 +2229,19 @@ function bindUI(renderer, camera) {
     // Global toggles
     if (e.code === 'KeyV') { toggleMute(); return; }
     if (e.code === 'KeyM') {
+      if (garageState.open) return;
       if (mapState.open) closeMap(); else if (!game.paused) openMap();
       return;
     }
     if (e.code === 'Escape') {
+      if (garageState.open) { closeGarage(); return; }
       if (mapState.open) { closeMap(); return; }
       if (game.mode === 'menu') return;
       if (game.mode === 'results') { continueDriving(); return; }
       togglePause();
       return;
     }
-    if (game.paused || mapState.open) return;
+    if (game.paused || mapState.open || garageState.open) return;
 
     if (game.mode === 'menu') {
       if (e.code === 'Enter' || e.code === 'NumpadEnter') startGame();
@@ -2087,7 +2333,7 @@ function bindUI(renderer, camera) {
   bindHold(dom.touchHandbrake, 'handbrake');
 
   // Swallow ghost interactions right after an overlay opens over a held touch.
-  for (const ov of [dom.mapOverlay, dom.pauseOverlay, dom.resultsOverlay]) {
+  for (const ov of [dom.mapOverlay, dom.pauseOverlay, dom.resultsOverlay, dom.garageOverlay].filter(Boolean)) {
     for (const type of ['pointerdown', 'pointerup', 'click']) {
       ov.addEventListener(type, (e) => {
         if (performance.now() < ghostGuardUntil) { e.stopPropagation(); e.preventDefault(); }
@@ -2102,6 +2348,18 @@ function bindUI(renderer, camera) {
   dom.cameraBtn?.addEventListener('click', () => { cycleCamera(1); audio.click(); });
   updateCameraModeUi();
   dom.menuMapBtn.addEventListener('click', () => { unlockAudio(); audio.click(); openMap(); });
+  dom.menuGarageBtn?.addEventListener('click', () => { unlockAudio(); audio.click(); openGarage(); });
+  dom.pauseGarageBtn?.addEventListener('click', () => { audio.click(); show(dom.pauseOverlay, false); openGarage(); });
+  dom.garageClose?.addEventListener('click', () => closeGarage());
+  dom.garageOverlay?.addEventListener('pointerdown', (e) => { if (e.target === dom.garageOverlay) closeGarage(); });
+  dom.garageList?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-vehicle-action]');
+    if (!btn) return;
+    const id = btn.dataset.vehicleId;
+    audio.click();
+    if (btn.dataset.vehicleAction === 'buy') buyVehicle(id);
+    else if (btn.dataset.vehicleAction === 'select') selectVehicle(id);
+  });
   dom.mapBtn.addEventListener('click', () => { if (mapState.open) closeMap(); else openMap(); });
   dom.audioBtn.addEventListener('click', toggleMute);
   dom.mapClose.addEventListener('click', () => closeMap());
@@ -2494,6 +2752,8 @@ function startLoops(renderer, scn, camera) {
   activeCamera = camera;
   lastFrame = performance.now();
   // prime HUD values
+  updateCarMeta();
+  renderGarage();
   updateCredits();
   dom.region.textContent = regionAt(player.physics.x, player.physics.z);
   requestAnimationFrame(frame);
