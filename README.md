@@ -1,19 +1,15 @@
 # PlayGround
 
 <!-- omgithub:readme:start -->
-## 🚀 Build, play, and remix with OMGithub
+<a name="game-1"></a>
 
-**Remixed using [OMGithub.com](https://go.ondev.store/).**
+### FlexDrive Car Simulator · Latest
 
-[![OMGithub](https://img.shields.io/badge/OMGithub-Open%20project-orange?style=for-the-badge)](https://go.ondev.store/7LC-GT/PlayGround)
-[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github&style=for-the-badge)](https://github.com/7LC-GT/PlayGround)
+[![Play FlexDrive Car Simulator](https://omgithub.com/api/final-screenshots/6cc933c0a916f4709ea1d7ca58f0bb27643c960b9e48713ab84b0015e8bbbb52)](https://f.ondev.store/7LC-GT/PlayGround/blob/11c2c9bffa73634090297011adb0e1594215e8eb/)
 
-- 🎮 [Open the project](https://go.ondev.store/7LC-GT/PlayGround).
-- ✨ [Remix this project](https://go.ondev.store/7LC-GT/PlayGround?remix=1).
-- 💻 [Explore the source](https://github.com/7LC-GT/PlayGround).
-- 🛠️ [Check build runs](https://github.com/7LC-GT/PlayGround/actions).
-- 🐛 [Report an issue](https://github.com/7LC-GT/PlayGround/issues).
-- 👤 [Explore the creator's projects](https://go.ondev.store/7LC-GT).
-- 🌍 [Create with OMGithub](https://go.ondev.store/).
-- 🧬 [Explore the remix source](https://github.com/7LC-GT/PlayGround).
+**[▶ Play](https://f.ondev.store/7LC-GT/PlayGround/blob/11c2c9bffa73634090297011adb0e1594215e8eb/)** &nbsp;·&nbsp; [Remix](https://omgithub.com/?remix=7LC-GT%2FPlayGround&commit=64df1744c07e04c62a801f9773ba3f081bf8e99d&issue=1) &nbsp;·&nbsp; [Source](https://github.com/7LC-GT/PlayGround/tree/64df1744c07e04c62a801f9773ba3f081bf8e99d)
+
+---
+
+> PlayGround by [7LC-GT](https://github.com/7LC-GT) · Built with [OmGithub](https://omgithub.com)
 <!-- omgithub:readme:end -->
