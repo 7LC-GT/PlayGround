@@ -138,7 +138,7 @@ export class WeatherSystem {
   _buildRain() {
     const quality = this.world.quality || 'medium';
     const counts = { low: 180, medium: 480, high: 760, ultra: 900 };
-    const count = this.world.isSoftware ? 220 : (counts[quality] ?? 480);
+    const count = this.world.isSoftware ? 100 : (counts[quality] ?? 480);
     this._rainCount = count;
     this._rainData = new Float32Array(count * 4);
     const pos = new Float32Array(count * 6);

@@ -20,6 +20,12 @@ const CAR_MODEL_FILES = {
   'kestrel-r': 'models/kestrel-r.glb',
   vanguard: 'models/vanguard.glb',
 };
+// Pre-baked vertex-clustered variants keep the silhouette, livery, materials
+// and animated wheel/steering nodes while cutting hero-car triangles by ~4x.
+const LOW_CAR_MODEL_FILES = {
+  'kestrel-r': 'models/kestrel-r-low.glb',
+  vanguard: 'models/vanguard-low.glb',
+};
 const KESTREL_TEXTURE_FILES = {
   body: 'models/kestrel/body.webp',
   orm: 'models/kestrel/body-orm.webp',
@@ -284,7 +290,7 @@ async function loadKestrelTemplate(loader, base) {
     return tex;
   };
   const [gltf, wheelGltf, body, orm, tireNormal, tireOrm] = await Promise.all([
-    loader.loadAsync(`${base}${CAR_MODEL_FILES['kestrel-r']}`),
+    loader.loadAsync(`${base}${lowSpecCars ? LOW_CAR_MODEL_FILES['kestrel-r'] : CAR_MODEL_FILES['kestrel-r']}`),
     loader.loadAsync(`${base}models/kestrel-steering-wheel.glb`).catch((err) => {
       console.warn('[Car model] Could not load Kestrel steering wheel, using fallback.', err);
       return null;
@@ -310,10 +316,11 @@ export function preloadCarModels() {
     const base = import.meta.env.BASE_URL || '/';
     const jobs = Object.entries(CAR_MODEL_FILES).map(async ([key, file]) => {
       try {
+        const modelFile = lowSpecCars && LOW_CAR_MODEL_FILES[key] ? LOW_CAR_MODEL_FILES[key] : file;
         const template = key === 'kestrel-r'
           ? await loadKestrelTemplate(loader, base)
           : key === 'vanguard'
-            ? { kind: 'vanguard', scene: (await loader.loadAsync(`${base}${file}`)).scene }
+            ? { kind: 'vanguard', scene: (await loader.loadAsync(`${base}${modelFile}`)).scene }
             : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
         carTemplates.set(key, template);
       } catch (err) {
@@ -554,10 +561,12 @@ function createVanguardCarModel(template, opts = {}) {
   ]);
   const cheapCache = new Map();
   const tuned = new Set();
+  const cabinMeshes = [];
   root.traverse((o) => {
     if (!o.isMesh) return;
     const mat = o.material;
     const name = mat?.name || '';
+    if (/Interior/i.test(name) || /Interior/i.test(o.name || '')) cabinMeshes.push(o);
     if (overrides.has(name)) o.material = overrides.get(name);
     else if (lowSpecCars && mat) {
       let cm = cheapCache.get(mat);
@@ -596,10 +605,12 @@ function createVanguardCarModel(template, opts = {}) {
   const steeringSpin = root.getObjectByName('SteeringSpin');
   const steering = steeringSpin ? { spin: steeringSpin } : null;
 
-  // Soft cabin fill light for the driver's footwell and dashboard.
-  const cabinLight = new THREE.PointLight(0xffd7b4, lowSpecCars ? 0.45 : 0.55, 2.6, 2);
+  // Soft cabin fill light for the driver's footwell and dashboard. Every
+  // extra light re-shades every pixel of the software rasteriser, and the
+  // cabin is hidden outside the cockpit camera there anyway.
+  const cabinLight = new THREE.PointLight(0xffd7b4, 0.55, 2.6, 2);
   cabinLight.position.set(0.42, 0.95, 0.02);
-  body.add(cabinLight);
+  if (!lowSpecCars) body.add(cabinLight);
 
   return {
     root, body, wheels,
@@ -608,6 +619,7 @@ function createVanguardCarModel(template, opts = {}) {
       accentMat: baseMats.get('Caliper') || paint, amberMat,
     },
     dims: { length: 4.64, width: 1.98, height: 1.24 },
+    cabinMeshes,
     steering,
     camProfile: {
       hood: { z: 0.88, y: 0.78 },

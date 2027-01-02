@@ -84,9 +84,46 @@ void main() {
   gl_FragColor = vec4(col, 1.0);
 }`;
 
-function makeSkyMaterial(uniforms) {
+// Software-rasteriser sky: same palette, sun glow and weather response with
+// no texture lookups or layered cloud math, leaving the CPU budget for the car.
+const SKY_FRAG_LOW = /* glsl */`
+precision mediump float;
+uniform vec3 sunDir;
+uniform vec3 sunColor;
+uniform vec3 zenith;
+uniform vec3 horizon;
+uniform vec3 groundCol;
+uniform vec3 cloudDark;
+uniform vec3 cloudLit;
+uniform float cloudCover;
+uniform float flash;
+varying vec3 vDir;
+void main() {
+  vec3 dir = normalize(vDir);
+  float h = dir.y;
+  float t = smoothstep(-0.02, 0.60, h);
+  // pow(t, 0.62) and the two sun halo falloffs expressed with multiplies:
+  // pow() is a long software-emulated call on SwiftShader/llvmpipe.
+  vec3 col = mix(horizon, zenith, sqrt(t) * 0.75 + t * 0.25);
+  float s1 = max(dot(dir, vec3(-0.86, 0.21, 0.32)), 0.0);
+  float s2 = s1 * s1;
+  float s4 = s2 * s2;
+  float s5 = s4 * s1;
+  float s8 = s4 * s4;
+  float s16 = s8 * s8;
+  float s24 = s16 * s8;
+  float s26 = s24 * s2;
+  col += vec3(1.0, 0.56, 0.27) * s5 * 0.42;
+  col += vec3(1.0, 0.74, 0.42) * s26 * 0.85;
+  col = mix(col, mix(cloudDark, cloudLit, clamp(0.35 + s1 * 0.65, 0.0, 1.0)), cloudCover * 0.62 * smoothstep(0.0, 0.26, h));
+  if (h < 0.0) col = mix(horizon * 0.72, groundCol, smoothstep(0.0, -0.12, h));
+  col += vec3(0.72, 0.80, 1.0) * flash;
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+function makeSkyMaterial(uniforms, low = false) {
   return new THREE.ShaderMaterial({
-    uniforms, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG,
+    uniforms, vertexShader: SKY_VERT, fragmentShader: low ? SKY_FRAG_LOW : SKY_FRAG,
     side: THREE.BackSide, depthWrite: false, fog: false,
   });
 }
@@ -124,7 +161,56 @@ export class World {
     buildLandmarks(this);
     buildScatter(this);
     this.buildEnvironment();
+    if (this.isSoftware) this.softenSceneMaterials();
     this.mergeStaticGeometry();
+  }
+
+  // Props and festival dressing create their own MeshStandardMaterial
+  // instances outside makeMaterials(). Swap every remaining PBR material in
+  // the finished world for a Lambert/Phong equivalent on software renderers.
+  softenSceneMaterials() {
+    const cache = new Map();
+    const convert = (mat) => {
+      if (!mat || (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial)) return mat;
+      if (cache.has(mat)) return cache.get(mat);
+      const glossy = (mat.metalness || 0) > 0.35 || (mat.roughness || 0) < 0.35;
+      const opts = {
+        color: mat.color, map: mat.map || null,
+        transparent: !!mat.transparent, opacity: mat.opacity ?? 1,
+        side: mat.side ?? THREE.FrontSide, vertexColors: !!mat.vertexColors,
+        emissive: mat.emissive ?? new THREE.Color(0x000000),
+        emissiveIntensity: mat.emissiveIntensity ?? 1,
+        emissiveMap: mat.emissiveMap || null,
+        alphaTest: mat.alphaTest || 0,
+        depthWrite: mat.depthWrite !== false,
+        fog: mat.fog !== false,
+        normalMap: mat.normalMap || null,
+        normalScale: mat.normalScale ? mat.normalScale.clone() : new THREE.Vector2(1, 1),
+      };
+      let cheap;
+      if (glossy) {
+        cheap = new THREE.MeshPhongMaterial({
+          ...opts, shininess: 42, specular: new THREE.Color(0x3a3a3a),
+        });
+      } else {
+        delete opts.normalMap;
+        delete opts.normalScale;
+        cheap = new THREE.MeshLambertMaterial(opts);
+      }
+      cheap.name = mat.name || '';
+      cache.set(mat, cheap);
+      return cheap;
+    };
+    this.scene.traverse((o) => {
+      if (!o.isMesh || !o.material) return;
+      if (Array.isArray(o.material)) {
+        o.material = o.material.map(convert);
+      } else if (o.material !== this.materials.water) {
+        // The lake material is referenced by weather/ripple animation, and its
+        // physical clearcoat only costs on a handful of pixels.
+        o.material = convert(o.material);
+      }
+    });
   }
 
   // Collapse the hundreds of loose static Builder/prop meshes into one mesh
@@ -223,15 +309,23 @@ export class World {
       for (const g of geos) if (g !== merged) g.dispose();
       if (!merged) continue;
       const first = entries[0];
-      const mesh = new THREE.Mesh(merged, mat);
-      mesh.name = `Static_${mat.name || 'mat'}`;
-      mesh.castShadow = first.castShadow;
-      mesh.receiveShadow = first.receiveShadow;
-      mesh.renderOrder = first.renderOrder;
-      mesh.frustumCulled = first.frustumCulled;
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
-      scene.add(mesh);
+      if (this.isSoftware && merged.attributes.position.count > 6000) {
+        // One merged mesh spanning the whole valley is never frustum-culled:
+        // SwiftShader re-shades every off-screen triangle every frame. Bucket
+        // the triangles into ~110 m cells so the camera only draws the cells
+        // it can actually see. Vertex data and appearance are unchanged.
+        this.addSoftwareStaticChunks(merged, mat, first);
+      } else {
+        const mesh = new THREE.Mesh(merged, mat);
+        mesh.name = `Static_${mat.name || 'mat'}`;
+        mesh.castShadow = first.castShadow;
+        mesh.receiveShadow = first.receiveShadow;
+        mesh.renderOrder = first.renderOrder;
+        mesh.frustumCulled = first.frustumCulled;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        scene.add(mesh);
+      }
       for (const src of entries) {
         if (src.parent) src.parent.remove(src);
         removed.push(src);
@@ -246,6 +340,50 @@ export class World {
       for (const g of removedGeos) if (!liveGeos.has(g)) g.dispose();
     }
     this.staticMergeStats = { mergedGroups, collapsedMeshes: removed.length };
+  }
+
+  addSoftwareStaticChunks(merged, mat, first, cellSize = 110) {
+    const pos = merged.attributes.position;
+    const triCount = Math.floor(pos.count / 3);
+    const cells = new Map();
+    const pa = pos.array;
+    for (let t = 0; t < triCount; t++) {
+      const i = t * 9;
+      const cx = (pa[i] + pa[i + 3] + pa[i + 6]) / 3;
+      const cz = (pa[i + 2] + pa[i + 5] + pa[i + 8]) / 3;
+      const key = `${Math.floor(cx / cellSize)},${Math.floor(cz / cellSize)}`;
+      let bucket = cells.get(key);
+      if (!bucket) { bucket = []; cells.set(key, bucket); }
+      bucket.push(t);
+    }
+    const attrs = Object.keys(merged.attributes).map((name) => ({
+      name, itemSize: merged.attributes[name].itemSize, array: merged.attributes[name].array,
+    }));
+    for (const [key, tris] of cells) {
+      const g = new THREE.BufferGeometry();
+      const verts = tris.length * 3;
+      for (const a of attrs) {
+        const out = new Float32Array(verts * a.itemSize);
+        const stride = 3 * a.itemSize;
+        const src = a.array;
+        let o = 0;
+        for (let k = 0; k < tris.length; k++) {
+          const base = tris[k] * stride;
+          for (let j = 0; j < stride; j++) out[o++] = src[base + j];
+        }
+        g.setAttribute(a.name, new THREE.BufferAttribute(out, a.itemSize));
+      }
+      const mesh = new THREE.Mesh(g, mat);
+      mesh.name = `Static_${mat.name || 'mat'}_${key}`;
+      mesh.castShadow = first.castShadow;
+      mesh.receiveShadow = first.receiveShadow;
+      mesh.renderOrder = first.renderOrder;
+      mesh.frustumCulled = true;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      this.scene.add(mesh);
+    }
+    merged.dispose();
   }
 
   makeTextures() {
@@ -265,8 +403,38 @@ export class World {
   }
 
   makeMaterials() {
-    const std = (opts) => new THREE.MeshStandardMaterial(opts);
-    const phys = (opts) => new THREE.MeshPhysicalMaterial(opts);
+    // On software rasterisers every PBR fragment/vertex shader is emulated on
+    // the CPU. Drop the Standard/Physical materials to Lambert/Phong while
+    // keeping maps, vertex colours, emissive lamps and transparency.
+    const cheapFrom = (opts, glossy) => {
+      const base = {
+        color: opts.color ?? 0xffffff,
+        map: opts.map || null,
+        transparent: !!opts.transparent,
+        opacity: opts.opacity ?? 1,
+        side: opts.side ?? THREE.FrontSide,
+        vertexColors: !!opts.vertexColors,
+        emissive: opts.emissive ?? 0x000000,
+        emissiveIntensity: opts.emissiveIntensity ?? 1,
+        emissiveMap: opts.emissiveMap || null,
+        alphaTest: opts.alphaTest || 0,
+        depthWrite: opts.depthWrite !== false,
+        fog: opts.fog !== false,
+      };
+      if (glossy) {
+        const mat = new THREE.MeshPhongMaterial({
+          ...base,
+          shininess: 38,
+          specular: new THREE.Color(0x353535),
+          normalMap: opts.normalMap || null,
+          normalScale: opts.normalScale ? opts.normalScale.clone() : new THREE.Vector2(1, 1),
+        });
+        return mat;
+      }
+      return new THREE.MeshLambertMaterial(base);
+    };
+    const std = (opts) => (this.isSoftware ? cheapFrom(opts, false) : new THREE.MeshStandardMaterial(opts));
+    const phys = (opts) => (this.isSoftware ? cheapFrom(opts, true) : new THREE.MeshPhysicalMaterial(opts));
     // Matte surfaces (terrain, crops, plaster, timber, fabric) are rough
     // enough that IBL/specular adds little: Lambert shading is visually close
     // and much cheaper per pixel on mobile GPUs, where full-screen ground and
@@ -359,10 +527,16 @@ export class World {
       cloudNoise: { value: this.textures.cloudNoise },
     };
     this.skyUniforms = uniforms;
-    this.skyMat = makeSkyMaterial(uniforms);
-    this.skyMesh = new THREE.Mesh(new THREE.SphereGeometry(3600, 32, 18), this.skyMat);
+    this.skyMat = makeSkyMaterial(uniforms, this.isSoftware);
+    this.skyMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(3600, this.isSoftware ? 18 : 32, this.isSoftware ? 10 : 18),
+      this.skyMat,
+    );
     this.skyMesh.frustumCulled = false;
-    this.skyMesh.renderOrder = -10;
+    // Software rasterisers win a lot from early-Z rejection on the sky: draw it
+    // after all opaque geometry so pixels already covered by terrain/cars skip
+    // the sky shader entirely.
+    this.skyMesh.renderOrder = this.isSoftware ? 1000 : -10;
     this.scene.add(this.skyMesh);
 
     this.scene.fog = new THREE.FogExp2(0xc79b7d, 0.00046);
@@ -426,8 +600,8 @@ export class World {
     }
     if (this.scatterMeshes) {
       const lowTier = this.isSoftware || this.quality === 'low';
-      const treeR = lowTier ? 185 : this.quality === 'ultra' ? 300 : this.quality === 'high' ? 265 : 235;
-      const shrubR = lowTier ? 105 : this.quality === 'ultra' ? 185 : 150;
+      const treeR = this.isSoftware ? 145 : lowTier ? 185 : this.quality === 'ultra' ? 300 : this.quality === 'high' ? 265 : 235;
+      const shrubR = this.isSoftware ? 78 : lowTier ? 105 : this.quality === 'ultra' ? 185 : 150;
       for (const m of this.scatterMeshes) {
         m.visibleRadius = m.userData.isShrub ? shrubR : treeR;
         const c = m.userData.scatterCull;
@@ -437,6 +611,10 @@ export class World {
   }
 
   buildEnvironment() {
+    // Building an IBL cube map from the sky shader is expensive on software
+    // rasterisers. The valley uses cheap Lambert materials there and the hero
+    // cars drop PBR, so the direct sun/sky lights are enough.
+    if (this.isSoftware) return;
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
     const envMat = makeSkyMaterial({
@@ -468,7 +646,7 @@ export class World {
   buildTerrain() {
     const size = WORLD.size;
     const tier = this.isSoftware ? 'low' : this.quality;
-    const seg = tier === 'ultra' ? 240 : tier === 'high' ? 208 : tier === 'medium' ? 176 : 128;
+    const seg = tier === 'ultra' ? 240 : tier === 'high' ? 208 : tier === 'medium' ? 176 : this.isSoftware ? 80 : 128;
     const geo = new THREE.PlaneGeometry(size, size, seg, seg);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -625,7 +803,7 @@ export class World {
     for (const f of FIELDS) {
       const isVine = f.type === 'vineyard';
       const mat = f.type === 'lavender' ? this.materials.lavender : isVine ? this.materials.vineyard : this.materials.sunflower;
-      const geo = new THREE.PlaneGeometry(f.w - 2, f.d - 2, 26, 16);
+      const geo = new THREE.PlaneGeometry(f.w - 2, f.d - 2, this.isSoftware ? 10 : 26, this.isSoftware ? 8 : 16);
       geo.rotateX(-Math.PI / 2);
       const pos = geo.attributes.position, uv = geo.attributes.uv;
       const cosR = Math.cos(f.rot), sinR = Math.sin(f.rot);
@@ -649,7 +827,7 @@ export class World {
 
   buildLake() {
     const L = WORLD.lake;
-    const water = new THREE.Mesh(new THREE.CircleGeometry(L.radius + 6, 72), this.materials.water);
+    const water = new THREE.Mesh(new THREE.CircleGeometry(L.radius + 6, this.isSoftware ? 28 : 72), this.materials.water);
     water.rotation.x = -Math.PI / 2;
     water.position.set(L.x, -1.35, L.z);
     water.receiveShadow = true;

@@ -422,6 +422,19 @@ function unlockAudio() {
 // ---------------------------------------------------------------------------
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
+function detectSoftwareGL() {
+  try {
+    const probe = document.createElement('canvas');
+    const ctx = probe.getContext('webgl2') || probe.getContext('webgl');
+    if (!ctx) return false;
+    const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
+    const name = (dbg ? ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER)) || '';
+    const lose = ctx.getExtension('WEBGL_lose_context');
+    if (lose) lose.loseContext();
+    return /SwiftShader|llvmpipe|Software/i.test(name);
+  } catch (_) { return false; }
+}
+
 async function boot() {
   try {
     const progress = document.querySelector('#loader .loader-bar i');
@@ -429,14 +442,23 @@ async function boot() {
     await nextFrame(); await nextFrame();
 
     const canvas = $('game-canvas');
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    // Probe before creating the renderer so software rasterisers can skip
+    // costly MSAA and start at a responsive internal resolution.
+    const probedSoftware = detectSoftwareGL();
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: !probedSoftware, powerPreference: 'high-performance', stencil: false });
     const gl = renderer.getContext();
     const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
     const rendererName = (dbgInfo ? gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || '';
-    const softwareGL = /SwiftShader|llvmpipe|Software/i.test(rendererName);
+    const softwareGL = probedSoftware || /SwiftShader|llvmpipe|Software/i.test(rendererName);
+    // Let CSS flatten translucent panels (no backdrop blurs / infinite
+    // animations) when both WebGL and page compositing run on the CPU.
+    document.documentElement.classList.toggle('software-gl', softwareGL);
     const initialQuality = ['low', 'medium', 'high', 'ultra'].includes(settings.quality) ? settings.quality : 'medium';
+    // SwiftShader is vertex/draw-bound at these scene sizes: lowering the
+    // render scale below ~0.5 buys almost no frame time while visibly
+    // softening the image, so keep software resolutions in the 0.42-0.62 band.
     const initialPixelRatio = softwareGL
-      ? (initialQuality === 'ultra' ? 0.75 : initialQuality === 'high' ? 0.65 : initialQuality === 'medium' ? 0.55 : 0.45)
+      ? (initialQuality === 'ultra' ? 0.62 : initialQuality === 'high' ? 0.56 : initialQuality === 'medium' ? 0.5 : 0.42)
       : initialQuality === 'ultra' ? 1.15
       : initialQuality === 'high' ? 1
       : initialQuality === 'medium' ? Math.min(window.devicePixelRatio || 1, 0.9)
@@ -736,6 +758,20 @@ function updateMenuCamera(dt, instant = false) {
   const rightX = -fwdZ / fl, rightZ = fwdX / fl;
   cam.look.set(p.x - rightX * 2.1, carY + 0.12, p.z - rightZ * 2.1);
   applyCamera(dt, 46, instant);
+}
+
+// On software rasterisers the player car's cabin is only drawn for the
+// cockpit camera; chase/menu views hide it (and the Kestrel cabin light).
+let carCabinState = { cabin: null, group: null, show: null };
+function syncSoftwareCarDetail() {
+  if (!softwareRenderer || !player) return;
+  const show = game.mode !== 'menu' && camModes[cam.mode]?.name === 'Interior';
+  const cabin = player.model?.cabinMeshes || null;
+  const group = player.model?.interior?.group || null;
+  if (carCabinState.cabin === cabin && carCabinState.group === group && carCabinState.show === show) return;
+  if (cabin) for (const m of cabin) m.visible = show;
+  if (group) group.visible = show;
+  carCabinState = { cabin, group, show };
 }
 
 function updateChaseCamera(dt, active) {
@@ -2299,17 +2335,19 @@ function bindUI(renderer, camera) {
     if (rendererRef) {
       const q = settings.quality;
       const sw = softwareRenderer;
-      let pr = sw ? 0.55 : 0.9;
-      if (q === 'ultra') pr = sw ? 0.75 : 1.15;
-      if (q === 'high') pr = sw ? 0.65 : 1;
-      if (q === 'medium') pr = sw ? 0.55 : Math.min(window.devicePixelRatio || 1, 0.9);
-      if (q === 'low') pr = sw ? 0.45 : 0.72;
+      let pr = sw ? 0.5 : 0.9;
+      if (q === 'ultra') pr = sw ? 0.62 : 1.15;
+      if (q === 'high') pr = sw ? 0.56 : 1;
+      if (q === 'medium') pr = sw ? 0.5 : Math.min(window.devicePixelRatio || 1, 0.9);
+      if (q === 'low') pr = sw ? 0.42 : 0.72;
 
       rendererRef.setPixelRatio(pr);
       rendererRef.setSize(window.innerWidth, window.innerHeight);
       rendererRef.shadowMap.enabled = !sw && q !== 'low';
       if (world && world.sun) world.sun.castShadow = !sw && q !== 'low';
       if (composer) { composer.setPixelRatio(pr); composer.setSize(window.innerWidth, window.innerHeight); }
+      // Let the adaptive resolution ladder re-evaluate the new target.
+      perf.frames = 0; perf.time = 0; perf.low = false; perf.lower = false; perf.lowest = false;
     }
   };
   window.addEventListener('blur', () => { input.keys.clear(); clearTouch(); });
@@ -2475,7 +2513,8 @@ function onResize() {
 // ---------------------------------------------------------------------------
 let lastFrame = performance.now();
 let mapRedrawAcc = 0;
-const perf = { frames: 0, time: 0, low: false, lower: false };
+let hudAcc = 0;
+const perf = { frames: 0, time: 0, low: false, lower: false, lowest: false };
 
 function updateFrame(dt) {
   const t = game.time;
@@ -2671,10 +2710,21 @@ function frame(now) {
   let dt = Math.min(rawDt, 0.05);
 
   updateFrame(dt);
+  syncSoftwareCarDetail();
   if (game.mode !== 'menu' && game.mode !== 'loading') {
-    updateHud(dt);
-    miniAcc += dt;
-    if (miniAcc >= 0.09) { miniAcc = 0; drawMinimap(); }
+    if (softwareRenderer) {
+      // Each DOM/SVG/canvas HUD repaint competes with the software rasteriser
+      // for the same CPU cores; 12 Hz keeps speed/gear/RPM readable while
+      // cutting HUD layout+paint work by ~5x.
+      hudAcc += dt;
+      if (hudAcc >= 1 / 12) { updateHud(hudAcc); hudAcc = 0; }
+      miniAcc += dt;
+      if (miniAcc >= 0.24) { miniAcc = 0; drawMinimap(); }
+    } else {
+      updateHud(dt);
+      miniAcc += dt;
+      if (miniAcc >= 0.09) { miniAcc = 0; drawMinimap(); }
+    }
   }
   updateAudio();
 
@@ -2691,21 +2741,25 @@ function frame(now) {
   // Adaptive quality: if the frame rate drops, trade resolution, bloom and
   // shadow detail for responsiveness. Software rasterisers react quickly;
   // GPU hardware only steps down after a sustained slow window.
-  if (game.mode !== 'menu' && !game.paused && !document.hidden) {
+  if (!game.paused && !document.hidden) {
     perf.frames++; perf.time += rawDt;
     if (softwareRenderer) {
-      if (perf.frames >= 8) {
+      if (perf.frames >= 4 && perf.time >= 0.6) {
         const fps = perf.frames / Math.max(0.001, perf.time);
         perf.frames = 0; perf.time = 0;
-        if (fps < 24 && !perf.low) {
+        if (fps < 25 && !perf.low) {
           perf.low = true;
-          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.68));
+          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.44));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
           rendererRef.shadowMap.enabled = false;
           if (world.sun) world.sun.castShadow = false;
-        } else if (fps < 10 && !perf.lower) {
+        } else if (fps < 19 && !perf.lower) {
           perf.lower = true;
-          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.45));
+          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.4));
+          rendererRef.setSize(window.innerWidth, window.innerHeight);
+        } else if (fps < 13 && !perf.lowest) {
+          perf.lowest = true;
+          rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.36));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
         }
       }
@@ -2759,6 +2813,7 @@ function startLoops(renderer, scn, camera) {
   requestAnimationFrame(frame);
 
   // First render immediately so the menu shot is warm
+  syncSoftwareCarDetail();
   if (composerActive && composer) composer.render();
   else renderer.render(scn, camera);
 }

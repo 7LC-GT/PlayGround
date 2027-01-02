@@ -180,8 +180,8 @@ export function buildScatter(world) {
     m.compose(v, q, s);
   };
   const lowTier = world.isSoftware || world.quality === 'low';
-  const treeRadius = lowTier ? 185 : world.quality === 'ultra' ? 300 : world.quality === 'high' ? 265 : 235;
-  const shrubRadius = lowTier ? 105 : world.quality === 'ultra' ? 185 : 150;
+  const treeRadius = world.isSoftware ? 145 : lowTier ? 185 : world.quality === 'ultra' ? 300 : world.quality === 'high' ? 265 : 235;
+  const shrubRadius = world.isSoftware ? 78 : lowTier ? 105 : world.quality === 'ultra' ? 185 : 150;
 
   const makeScatterMesh = (geo, mat, items, matrix, colors) => {
     const mesh = instanced(geo, mat, items, matrix, colors);
