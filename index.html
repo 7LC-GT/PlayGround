@@ -86,6 +86,8 @@ kbd{border:0;border-radius:0;padding:0;margin:0;background:none;color:rgba(238,2
 #engineWarn.fire{color:#fff1d6;border-color:#ff5a1f;background:rgba(56,12,3,.86);animation:engineFirePulse .42s ease-in-out infinite alternate}@keyframes engineFirePulse{from{opacity:.78;box-shadow:0 0 0 rgba(255,90,20,0)}to{opacity:1;box-shadow:0 0 22px rgba(255,100,20,.5)}}
 #engineWarn.clickable{pointer-events:auto;cursor:pointer}
 #engineWarn.dead{color:#cfd4d6;border-color:rgba(160,168,172,.4);background:rgba(16,18,20,.82)}
+#engineWarn.pursuit{color:#dceaff;border-color:rgba(74,135,255,.62);background:rgba(7,18,45,.88);box-shadow:0 0 18px rgba(54,112,255,.28)}
+#engineWarn.pursuit.alert{color:#fff;border-color:rgba(255,70,70,.72);box-shadow:0 0 22px rgba(255,50,50,.38);animation:policePulse .55s ease-in-out infinite alternate}@keyframes policePulse{from{background:rgba(31,14,20,.88)}to{background:rgba(13,29,70,.92)}}
 @media(pointer:coarse),(max-width:760px){
  #hud{padding:calc(13px + env(safe-area-inset-top,0px)) calc(14px + env(safe-area-inset-right,0px)) calc(13px + env(safe-area-inset-bottom,0px)) calc(14px + env(safe-area-inset-left,0px))}
  #touch{display:flex}#controlsHint{display:none}#lookHint{display:block}
@@ -3186,6 +3188,13 @@ function makeTrafficCar(def,id){
  const head=new THREE.Mesh(geos.head,trafficHeadMat);shell.add(head);
  const tail=new THREE.Mesh(geos.tail,trafficTailMat);shell.add(tail);
  const parts={body,glass,trim,chrome,plate,head,tail,taxiSign:null};
+ if(def.police){
+  body.material=trafficPaintMat(0x101820);parts.beacons=[];
+  const roof=new THREE.Mesh(new THREE.BoxGeometry(W*.72,.18,.78),new THREE.MeshStandardMaterial({color:0x101820,roughness:.55,metalness:.18}));roof.position.set(0,2.42,-.06);roof.name='POLICE_ROOF';shell.add(roof);parts.roof=roof;
+  for(const sx of [-1,1]){const red=sx<0,mat=new THREE.MeshStandardMaterial({color:red?0xff1f24:0x326cff,emissive:red?0xff1018:0x1d5cff,emissiveIntensity:red?2.4:.25,roughness:.25});const beacon=new THREE.Mesh(new THREE.BoxGeometry(.48,.16,.32),mat);beacon.position.set(sx*.38,2.58,-.06);beacon.name=red?'POLICE_BEACON_RED':'POLICE_BEACON_BLUE';shell.add(beacon);parts.beacons.push(beacon)}
+  const stripeMat=new THREE.MeshStandardMaterial({color:0xe8edf2,roughness:.5,metalness:.05});
+  for(const sx of [-1,1]){const stripe=new THREE.Mesh(new THREE.BoxGeometry(.025,.22,L*.78),stripeMat);stripe.position.set(sx*(W*.502),1.42,0);shell.add(stripe)}
+ }
  for(const m of [body,glass,trim,chrome,plate,head,tail])m.userData.baseGeo=m.geometry;
  if(def.taxi){
   const sg=new THREE.BoxGeometry(1.06,.30,.42);
@@ -3219,7 +3228,7 @@ function trafficAngleTo(x0,z0,x1,z1){return Math.atan2(-(x1-x0),-(z1-z0))}
 function trafficNormAngle(a){while(a>Math.PI)a-=Math.PI*2;while(a<-Math.PI)a+=Math.PI*2;return a}
 function addTrafficDef(def,id){
  const parts=makeTrafficCar(def,id);
- const a={id,type:def.type,color:def.color,colorHex:def.color.toString(16),taxi:!!def.taxi,routeName:def.route||'motorway',
+ const a={id,type:def.type,color:def.color,colorHex:def.color.toString(16),taxi:!!def.taxi,police:!!def.police,routeName:def.route||'motorway',
   road:def.route?'city':'motorway',routeKey:def.route||null,dir:def.dir||-1,laneX:def.laneX||0,startZ:def.z||0,
   wp:0,x:0,z:0,yaw:0,speed:def.speed||10,baseSpeed:def.speed||10,origSpeed:def.speed||10,hitCount:0,cool:0,wheelSpin:0,
   group:parts.group,shell:parts.shell,parts:parts.parts,wheels:parts.wheels,wheelR:parts.wheelR,halfW:parts.halfW,halfL:parts.halfL,
@@ -3246,7 +3255,7 @@ addTrafficDef({type:'sedan',color:0x1e5da8,route:'cityB',speed:11.6},4);
 addTrafficDef({type:'hatch',color:0xb32624,route:'cityC',speed:10.1},5);
 addTrafficDef({type:'sedan',color:0x207a72,route:'cityC',speed:10.8},6);
 addTrafficDef({type:'van',color:0xe4e7e8,route:'cityD',speed:9.3},7);
-addTrafficDef({type:'sedan',color:0x636b73,route:'cityD',speed:10.4},8);
+addTrafficDef({type:'sedan',color:0x101820,police:true,route:'cityD',speed:12.8},8);
 // Summit Motorway (35 cars) — three lanes each way across the 4.1 km expressway, staggered along the full run.
 const MOTORWAY_LANES=[
  {laneX:363.5,dir:-1,cars:[['van',0xe6e8e9,-40,24],['sedan',0x1e5da8,-690,27],['hatch',0xc7ccd0,-1360,25],['sedan',0x207a72,-2030,28],['van',0x9aa1a6,-2700,23],['sedan',0xb32624,-3370,26]]},
@@ -3259,8 +3268,28 @@ const MOTORWAY_LANES=[
 let nextMotorwayId=9;
 for(const lane of MOTORWAY_LANES)for(const [type,color,z,speed] of lane.cars)addTrafficDef({type,color,route:null,dir:lane.dir,laneX:lane.laneX,z,speed},nextMotorwayId++);
 const TRAFFIC_START_INDEX={1:0,2:3,3:2,4:6,5:1,6:5,7:3,8:7};
+let policePursuit=null,policeSpeedTimer=0,policeChaseTime=0,policeBeaconTime=0,policeSpeedCooldown=0;
+function stopPolicePursuit(){policePursuit=null;policeSpeedTimer=0;policeChaseTime=0;policeSpeedCooldown=0;const warn=document.getElementById('engineWarn');if(warn)warn.classList.remove('pursuit','alert')}
+function updatePolicePursuit(dt){
+ const playerSpeed=Math.hypot(car.vx,car.vz)*SPEED_KMH;
+ policeBeaconTime+=dt;if(policeSpeedCooldown>0)policeSpeedCooldown=Math.max(0,policeSpeedCooldown-dt);
+ const police=traffic.find(a=>a.police&&!a.disabled);
+ if(!policePursuit){
+  if(playerSpeed>=115&&policeSpeedCooldown<=0){policeSpeedTimer+=dt;if(policeSpeedTimer>=1.2&&police){policePursuit=police;policeChaseTime=0}}
+  else policeSpeedTimer=Math.max(0,policeSpeedTimer-dt*2);
+ }
+ if(!policePursuit)return;
+ policeChaseTime+=dt;
+ const dx=car.x-policePursuit.x,dz=car.z-policePursuit.z,dist=Math.hypot(dx,dz);
+ policePursuit.disabled=false;policePursuit.stun=0;
+ if(dist>8){const want=Math.atan2(-dx,-dz),diff=trafficNormAngle(want-policePursuit.yaw);policePursuit.yaw+=Math.max(-2.8*dt,Math.min(2.8*dt,diff));policePursuit.baseSpeed=Math.max(policePursuit.origSpeed,Math.min(25,playerSpeed/SPEED_KMH+3))}
+ else policePursuit.baseSpeed=Math.min(policePursuit.baseSpeed,10);
+ for(const beacon of policePursuit.parts.beacons||[])beacon.material.emissiveIntensity=2.8+(Math.sin(policeBeaconTime*9)>.3?.8:-1.8); 
+ if(playerSpeed<55&&dist>26&&policeChaseTime>6){stopPolicePursuit();policeSpeedCooldown=12}
+ if(policeChaseTime>75||dist>260){stopPolicePursuit();policeSpeedCooldown=20}
+}
 function resetTraffic(){
- clearTrafficDebris();clearTrafficWheels();
+ stopPolicePursuit();clearTrafficDebris();clearTrafficWheels();
  for(const a of traffic){
   a.hitCount=0;a.cool=0;a.wheelSpin=0;a.baseSpeed=a.origSpeed;a.speed=a.baseSpeed;a.disabled=false;
   a.kvx=0;a.kvz=0;a.kyaw=0;a.stun=0;a.heave=0;a.heaveVel=0;a.tilt=0;a.tiltVel=0;a.roll=0;a.rollVel=0;a.recoverT=0;
@@ -3281,10 +3310,17 @@ function trafficCircles(x,z,yaw,halfW,halfL,out){
 }
 function updateTraffic(dt){
  const pFx=-Math.sin(car.a),pFz=-Math.cos(car.a);
+ updatePolicePursuit(dt);
+ // beacon flash and pursuit feedback
+ if(policePursuit&&policePursuit.parts.beacons){const redPhase=Math.sin(policeBeaconTime*9)>0;for(let i=0;i<policePursuit.parts.beacons.length;i++){const b=policePursuit.parts.beacons[i],active=i===0?redPhase:!redPhase;b.material.emissiveIntensity=active?3.2:.15}}
  // 1) AI steering, drive speed, collision inertia and suspension
  for(const a of traffic){
   const stunned=a.stun>0||a.disabled;
   if(a.stun>0)a.stun=Math.max(0,a.stun-dt);
+  if(a.police&&policePursuit===a){
+   const dx=car.x-a.x,dz=car.z-a.z,dist=Math.hypot(dx,dz);if(dist>.35){const want=Math.atan2(-dx,-dz),diff=trafficNormAngle(want-a.yaw);a.yaw+=Math.max(-2.8*dt,Math.min(2.8*dt,diff))}
+   a.baseSpeed=Math.max(10,Math.min(29,Math.hypot(car.vx,car.vz)+4));
+  }
   if(a.road==='city'){
    const r=TRAFFIC_ROUTES[a.routeKey],n=r.length;
    let nxt=r[(a.wp+1)%n],dx=nxt[0]-a.x,dz=nxt[1]-a.z,dist=Math.hypot(dx,dz);
@@ -4685,11 +4721,13 @@ function showMenuView(name){
  syncGarageUI();
 }
 function openStartMenu(view='main'){
+ stopPolicePursuit();
  for(const k in keys)delete keys[k];for(const k in touch)delete touch[k];
  panel.classList.remove('open');
  document.body.classList.add('prestart');startMenuEl.classList.add('open');showMenuView(view);updateGraphicsUI();syncDrivingUI();syncWeatherUI();
 }
 function closeStartMenu(){
+ stopPolicePursuit();
  startMenuEl.classList.remove('open');document.body.classList.remove('prestart');pendingGarageVehicle=null;syncGarageUI();
 }
 function selectVehicleFromMenu(key){
