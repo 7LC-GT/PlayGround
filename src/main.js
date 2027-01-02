@@ -279,7 +279,7 @@ function applyPlayerVehicle(id, { persist = true, notify = false, force = false 
     old.model?.dispose?.();
   }
   const next = createPlayerVehicle(id);
-  if (physics) next.physics = physics;
+  if (physics) { next.physics = physics; physics.setVehicle?.(cfg.id); }
   next.bodyY = oldBodyY;
   next.lightBoost = oldLight;
   player = next;
@@ -2770,21 +2770,24 @@ function updateDriftEvent(dt) {
 let smokeTimeAcc = 0;
 function spawnPlayerSmoke(dt, surface) {
   const p = player.physics;
-  const offroad = surface && !surface.onRoad ? clamp(p.speed / 14, 0, 1) : 0;
-  const drift = p.tireSmoke;
-  const strength = clamp(drift * 1.1 + offroad * 0.55, 0, 1.2);
+  // Only deliberate drifts / handbrake slides produce a tyre plume. Normal
+  // grass driving stays clean instead of trailing smoke/dust clouds.
+  const drift = (p.drifting || p.handbrake > 0.25) ? p.tireSmoke : 0;
+  const strength = clamp(drift * 1.1, 0, 1.2);
   if (strength < 0.12) { smokeTimeAcc = 0; return; }
   smokeTimeAcc += dt;
-  const interval = drift > 0.3 ? 0.028 : 0.06;
+  const interval = drift > 0.3 ? 0.028 : 0.045;
   const fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
   const lx = Math.cos(p.yaw), lz = -Math.sin(p.yaw);
   const groundY = terrainHeight(p.x, p.z);
+  const offRoad = !!(surface && !surface.onRoad);
+  const looseColor = surface && surface.type === 'lavender' ? 0xb9a3e0 : 0xc8ad7e;
+  const color = drift > 0.3 ? (offRoad ? looseColor : 0xefe9dd) : looseColor;
   while (smokeTimeAcc > interval) {
     smokeTimeAcc -= interval;
     const side = Math.random() < 0.5 ? -1 : 1;
     const bx = p.x - fx * 1.45 + lx * side * 0.86;
     const bz = p.z - fz * 1.45 + lz * side * 0.86;
-    const color = drift > 0.3 ? 0xefe9dd : (surface && surface.type === 'lavender' ? 0xb9a3e0 : 0xc8ad7e);
     emitSmoke(bx, groundY + 0.22, bz, p.vx - fx * 4 + (Math.random() - 0.5) * 2, p.vz - fz * 4 + (Math.random() - 0.5) * 2, color, Math.min(1, strength));
   }
 }

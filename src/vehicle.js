@@ -6,6 +6,7 @@ import { damp } from './utils.js';
 export class Vehicle {
   constructor(scene, opts = {}) {
     this.physics = new VehiclePhysics();
+    if (opts.vehicleId || opts.model) this.physics.setVehicle(opts.vehicleId || opts.model);
     this.model = createCarModel(opts);
     this.root = this.model.root;
     this.scene = scene;

@@ -83,17 +83,17 @@ export function terrainNormal(x, z, eps = 1.2) {
 // Surface type used by physics + tyre effects.
 export function surfaceAt(x, z) {
   const ld = Math.hypot(x - WORLD.lake.x, z - WORLD.lake.z);
-  if (ld < WORLD.lake.radius - 2) return { type: 'water', grip: 0.55, drag: 2.8, rough: 1.4 };
+  if (ld < WORLD.lake.radius - 2) return { type: 'water', grip: 0.6, drag: 2.6, rough: 1.4, accel: 0.72 };
   for (const f of FIELDS) {
     const { u, v } = fieldLocal(f, x, z);
     if (Math.abs(u) <= f.w / 2 + 2 && Math.abs(v) <= f.d / 2 + 2) {
-      if (f.type === 'lavender') return { type: 'lavender', grip: 0.78, drag: 0.9, rough: 1.0 };
-      if (f.type === 'vineyard') return { type: 'vineyard', grip: 0.72, drag: 1.2, rough: 1.4 };
-      return { type: 'field', grip: 0.7, drag: 1.1, rough: 1.2 };
+      if (f.type === 'lavender') return { type: 'lavender', grip: 0.88, drag: 0.55, rough: 1.0, accel: 0.95 };
+      if (f.type === 'vineyard') return { type: 'vineyard', grip: 0.84, drag: 0.7, rough: 1.4, accel: 0.92 };
+      return { type: 'field', grip: 0.84, drag: 0.65, rough: 1.2, accel: 0.92 };
     }
   }
   // Dry grass / scrub off-road
-  return { type: 'grass', grip: 0.68, drag: 1.35, rough: 0.9 };
+  return { type: 'grass', grip: 0.82, drag: 0.75, rough: 0.9, accel: 0.9 };
 }
 
 export function regionAt(x, z) {

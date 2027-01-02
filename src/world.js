@@ -909,8 +909,8 @@ export class World {
   surfaceAtCar(x, z) {
     const info = this.roadInfo(x, z);
     if (info.onRoad) {
-      if (info.route.surface === 'gravel') return { type: 'gravel', grip: 0.9, drag: 0.35, rough: 0.85, onRoad: true, route: info.route };
-      return { type: 'asphalt', grip: 1.0, drag: 0.0, rough: 0.12, onRoad: true, route: info.route };
+      if (info.route.surface === 'gravel') return { type: 'gravel', grip: 0.94, drag: 0.22, rough: 0.85, accel: 0.96, onRoad: true, route: info.route };
+      return { type: 'asphalt', grip: 1.0, drag: 0.0, rough: 0.12, accel: 1.0, onRoad: true, route: info.route };
     }
     return { ...surfaceAt(x, z), onRoad: false };
   }
