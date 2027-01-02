@@ -1169,9 +1169,11 @@ function obstacle(x,z,w=12,h=5,d=8){const g=new THREE.Group(),box=new THREE.Mesh
 obstacle(-19,-115,22,4,7);obstacle(18,-115,14,5,7);obstacle(-27,-170,9,7,8);obstacle(0,-170,9,7,8);obstacle(27,-170,9,7,8);obstacle(-18,-230,12,6,9);obstacle(18,-230,12,6,9);
 
 // Impact debris pool (paint, concrete and carbon fragments)
-const debrisPaintMat=mat(0x1b6fb8,.42,.4),debrisGeo=new THREE.BoxGeometry(.28,.18,.36),debrisMats=[debrisPaintMat,mat(0x8f9597,.88,.04),mat(0x292e33,.8,.1)],debris=[];
-function spawnDebris(x,y,z,count){for(let i=0;i<count;i++){if(debris.length>=72)break;const m=new THREE.Mesh(debrisGeo,debrisMats[i%3]);m.position.set(x+(Math.random()-.5)*1.8,y+Math.random()*.85,z+(Math.random()-.5)*1.8);m.castShadow=false;m.userData={vx:(Math.random()-.5)*9,vy:2+Math.random()*5.5,vz:(Math.random()-.5)*9,rx:(Math.random()-.5)*10,rz:(Math.random()-.5)*10,life:.6+Math.random()*.5};world.add(m);debris.push(m)}}
-function updateDebris(dt){for(let i=debris.length-1;i>=0;i--){const m=debris[i],u=m.userData;u.vy-=15*dt;m.position.x+=u.vx*dt;m.position.y+=u.vy*dt;m.position.z+=u.vz*dt;if(m.position.y<.12){m.position.y=.12;u.vy=Math.abs(u.vy)*.28;u.vx*=.7;u.vz*=.7}u.life-=dt;m.rotation.x+=u.rx*dt;m.rotation.z+=u.rz*dt;m.scale.setScalar(Math.max(.01,Math.min(1,u.life*2.8)));if(u.life<=0){world.remove(m);debris.splice(i,1)}}}
+const debrisPaintMat=mat(0x1b6fb8,.42,.4),debrisGeo=new THREE.BoxGeometry(.28,.18,.36),panelDebrisGeo=new THREE.BoxGeometry(1.15,.09,.58),debrisMats=[debrisPaintMat,mat(0x8f9597,.88,.04),mat(0x292e33,.8,.1)],debris=[];
+function spawnDebris(x,y,z,count){for(let i=0;i<count;i++){if(debris.length>=84)break;const m=new THREE.Mesh(debrisGeo,debrisMats[i%3]);m.position.set(x+(Math.random()-.5)*1.8,y+Math.random()*.85,z+(Math.random()-.5)*1.8);m.castShadow=false;m.userData={vx:(Math.random()-.5)*9,vy:2+Math.random()*5.5,vz:(Math.random()-.5)*9,rx:(Math.random()-.5)*10,rz:(Math.random()-.5)*10,life:.6+Math.random()*.5,scale:1};world.add(m);debris.push(m)}}
+// Larger painted/dark sheet-metal panels that tear free on heavy side/front strikes and settle on the road for a while.
+function spawnPanelDebris(x,y,z,count){for(let i=0;i<count;i++){if(debris.length>=84)break;const m=new THREE.Mesh(panelDebrisGeo,i%3===2?debrisMats[2]:debrisMats[0]);const ang=Math.random()*Math.PI*2,sp=2+Math.random()*5.5;m.position.set(x+Math.cos(ang)*.7,y+.15+Math.random()*.9,z+Math.sin(ang)*.7);m.rotation.set(Math.random()*1.6,Math.random()*Math.PI,Math.random()*.8);m.castShadow=false;m.userData={vx:Math.cos(ang)*sp,vy:2.6+Math.random()*5.2,vz:Math.sin(ang)*sp,rx:(Math.random()-.5)*11,rz:(Math.random()-.5)*11,life:2.4+Math.random()*2.2,scale:.55+Math.random()*.75};world.add(m);debris.push(m)}}
+function updateDebris(dt){for(let i=debris.length-1;i>=0;i--){const m=debris[i],u=m.userData;u.vy-=15*dt;m.position.x+=u.vx*dt;m.position.y+=u.vy*dt;m.position.z+=u.vz*dt;if(m.position.y<.12){m.position.y=.12;u.vy=Math.abs(u.vy)*.28;u.vx*=.7;u.vz*=.7;u.rx*=.6;u.rz*=.6}u.life-=dt;m.rotation.x+=u.rx*dt;m.rotation.z+=u.rz*dt;m.scale.setScalar(Math.max(.01,Math.min(1,u.life*2.8))*(u.scale||1));if(u.life<=0){world.remove(m);debris.splice(i,1)}}}
 
 // Vehicle: shared PBR materials for fallback, lite proxy and high-detail R8
 const carRoot=new THREE.Group();scene.add(carRoot);
@@ -1979,14 +1981,14 @@ function updateWheels(){
  const clampA=a=>Math.max(-WHEEL_MAX_STEER,Math.min(WHEEL_MAX_STEER,Number.isFinite(a)?a:car.steer*WHEEL_MAX_STEER));
  const steerL=-clampA(dyn.steerAngleL),steerR=-clampA(dyn.steerAngleR);
  const steerFor=w=>(w.corner%2===0?steerL:steerR);
- for(const w of heroWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of liteWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of gt86Wheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of sportWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of hatchWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of sedanWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of suvWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
- for(const w of fallbackWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=-wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w)}
+ for(const w of heroWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of liteWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of gt86Wheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of sportWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of hatchWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of sedanWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of suvWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
+ for(const w of fallbackWheels)if(w.steer.parent===w.parent){w.spin.rotation.x=-wheelTravel/w.radius;if(w.front)w.steer.rotation.y=steerFor(w);w.steer.rotation.z=((w.corner%2===0?-1:1)*Math.min(.32,(suspensionDamage[w.corner]||0)*.42))}
  // Attached wheels follow the deformed body cage so arches and wheels stay together as the car crumples.
  const rig=activeWheelRig();
  if(rig)for(const w of rig){
@@ -1999,7 +2001,7 @@ function updateWheels(){
   const corner=typeof w.corner==='number'?w.corner:0,sd=suspensionDamage[corner]||0;
   const side=corner%2===0?-1:1;
   dy+=dyn.suspTravel[corner]||0;
-  dx+=side*sd*.12;dy-=sd*.075;dz+=(corner<2?-1:1)*sd*.045;
+  dx+=side*sd*.27;dy-=sd*.12;dz+=(corner<2?-1:1)*sd*.09;
   if(w.parent===carRoot)w.steer.position.set(w.homePos.x+dx,w.homePos.y+dy,w.homePos.z+dz);
   else{_swm.copy(w.parent.matrix).invert();const e=_swm.elements;w.steer.position.set(w.homePos.x+e[0]*dx+e[4]*dy+e[8]*dz,w.homePos.y+e[1]*dx+e[5]*dy+e[9]*dz,w.homePos.z+e[2]*dx+e[6]*dy+e[10]*dz)}
  }
@@ -2691,6 +2693,48 @@ function softImpact(nx,nz,sev,lat=0,contactLocal=null,kind=''){
   // Shockwave kick: the elastic cage receives the impulse and rings outward from the contact patch.
   const vk=imp*(core*(.75+.5*h2)+rim*.22);sbVel[o]+=lnx*vk;sbVel[o+2]+=lnz*vk;sbVel[o+1]+=core*top*.4*vk;
  }
+ // Side wrap / roof peel: a barrier or pole strike folds the door, quarter and roofline around the contact patch.
+ // Intrusion starts as a local dent around 30 km/h and grows into a V-shaped side collapse with the upper body
+ // bowing inward and the roof edge peeling upward along crumple ridges, instead of a smooth flat door dent.
+ if(sideHit){
+  const eS=sevKmh-26;
+  if(eS>1){
+   const sideSev=Math.min(2,Math.pow(eS/20,1.25)*1.2),sComp=1+(compliance-1)*.55;
+   const wr=Math.min(1.65,sideSev*sComp),peel=Math.min(1.6,sideSev*(.62+.5*compliance)),band=1.9+1.5*Math.min(1,sideSev*.7);
+   for(let n=0;n<SB_N;n++){
+    const o=n*3,rx=sbRest[o],ry=sbRest[o+1],rz=sbRest[o+2];
+    const along=Math.exp(-Math.pow((rz-pz)/band,2));
+    if(along<.015)continue;
+    const st=Math.max(0,Math.min(1,(-rx*lnx)/.95));
+    const h1=sbHash(n+307,sbSeed+7),h2=sbHash(n+389,sbSeed+11),h3=sbHash(n+431,sbSeed+13);
+    // Intrusion concentrates through the sill and beltline, spilling across the cabin floor and far-side roof edge.
+    const vprof=.34+.66*Math.exp(-Math.pow((ry-1.0)/.62,2));
+    const jag=Math.max(.28,.62+.28*Math.sin((rz-pz)*4.6+(ry-1.2)*2.4+h3*2.8)+.18*Math.sin((rz-pz)*9.2-(ry-1.0)*3.6+h1*4.1)+.15*(h1-.5));
+    const push=wr*along*(.12+.88*st)*vprof*jag;
+    sbPlastic[o]+=lnx*push;
+    // Fore/aft of the contact the sheet is drawn toward the obstacle, forming a deep V around the impact line.
+    const pull=-Math.sign(rz-pz||1)*wr*along*st*.28*(.7+.3*h2);
+    sbPlastic[o+2]+=pull;
+    // Roof edge peels upward like a can opener while pillars and roof ribs bow inward and crease.
+    const roofW=Math.max(0,Math.min(1,(ry-.85)/.5));
+    if(roofW>0){
+     // The roof hinge sits slightly ahead of the impact (toward the A-pillar/windscreen), so the leading roof edge peels up first.
+     const alongR=Math.exp(-Math.pow((rz-(pz-.85))/(Math.max(1.4,band*.9)),2));
+     const peelW=roofW*alongR*(.3+.7*st)*(.62+.38*h2);
+     sbPlastic[o+1]+=peel*peelW*1.4*Math.max(.45,jag);
+     sbPlastic[o]+=lnx*peel*roofW*alongR*.4;
+     sbPlastic[o+1]+=peel*.34*roofW*alongR*Math.sin((rz-pz)*3.4+h1*5.2)*(1-st*.5);
+    }
+    // Sill/floor folds and the far-side upper body lifts slightly as the cage twists diagonally.
+    const low=Math.max(0,1-ry/.95);
+    sbPlastic[o+1]-=wr*along*st*low*.12*(.5+.5*h1);
+    sbPlastic[o+1]+=wr*along*(.5-st)*.07*(h2-.5);
+    const vk=imp*along*(.22+.55*st)*(.55+.45*h2);
+    sbVel[o]+=lnx*vk;sbVel[o+1]+=peel*along*roofW*.85;sbVel[o+2]-=Math.sign(rz-pz||1)*vk*.28;
+   }
+   carCrush.roof=Math.min(1.2,(carCrush.roof||0)+sideSev*.28);
+  }
+ }
  // Structural load paths: bumper/beam crush feeds the struck frame rail, wheel arch and strut tower; side hits
  // spread through the door beam, sill and B-pillar. Off-centre impacts bias the near-side path so one corner
  // telescopes further while the far side stays straighter. This runs even at moderate speeds before whole-body collapse.
@@ -2779,7 +2823,7 @@ function softImpact(nx,nz,sev,lat=0,contactLocal=null,kind=''){
  const hitRight=sideHit?lnx<0:(contactLocal?contactLocal.x>0:lat>0);
  const corner=(hitFront?0:2)+(hitRight?1:0);
  const cornerDist=contactLocal?Math.min(3.2,Math.hypot((contactLocal.x-(corner%2===0?-1.25:1.25)),(contactLocal.z-(corner<2?-2.55:2.55)))):1.5;
- if(sevKmh>18){const sd=Math.min(1,Math.max(0,(sevKmh-16)/115)*(1-.22*Math.min(1,cornerDist/2.3)));if(sd>0)suspensionDamage[corner]=Math.min(1,suspensionDamage[corner]+sd)}
+ if(sevKmh>18){const sd=Math.min(.92,Math.max(0,(sevKmh-16)/115)*(1-.22*Math.min(1,cornerDist/2.3))*(sideHit?1.45:1));if(sd>0)suspensionDamage[corner]=Math.min(1,suspensionDamage[corner]+sd);if(sideHit&&contactLocal&&Math.abs(contactLocal.z)<1.9){const other=(corner<2?2:0)+(corner%2),prox=1-Math.abs(contactLocal.z)/2.1,sd2=Math.min(.8,sd*prox*.82);if(sd2>0)suspensionDamage[other]=Math.min(1,suspensionDamage[other]+sd2)}}
  updateDeformedExtents();
  const energy=.5*(typeof vp!=='undefined'?vp.mass:1600)*sev*sev;
  carCrush.impacts++;carCrush.lastEnergy=energy;carCrush.absorbed+=energy*(.35+.4*Math.min(1,sev/20));carCrush.peakSeverity=Math.max(carCrush.peakSeverity,sev);carCrush.lastKind=kind||'impact';carCrush.lastZone=sideHit?(lnx>0?'left':'right'):(lnz>0?'front':'rear');carCrush.lastLat=contactLat;carCrush.lastCorner=corner;
@@ -3722,9 +3766,10 @@ function collide(nx,nz,ox,oz,o,cooldown=0,relVn=null,contact=null){
  const contactLocal={x:Math.max(-2.1,Math.min(2.1,lcx)),z:Math.max(-4.5,Math.min(4.5,lcz))};
  softImpact(nx,nz,softSev,lat,contactLocal,o&&o.type?'traffic':'static');
  if(softSevKmh>14)spawnDebris(cx,cy,cz,Math.max(3,Math.min(13,Math.round(softSevKmh/15))));
+ if(softSevKmh>30)spawnPanelDebris(cx,cy,cz,Math.min(9,Math.max(2,Math.round((softSevKmh-(side?20:32))/(side?9:13)))));
  impact=Math.max(29*sev,29*softSev);shake=Math.max(shake,Math.min(.95,vImpact*.036+sevKmh*.002));
  if(softSevKmh>5){
-  const add=Math.min(100,Math.max(1.5,Math.pow(softSevKmh/100,1.25)*50)*(side?1.08:1));
+  const add=Math.min(100,Math.max(1.5,Math.pow(softSevKmh/100,1.25)*50)*(side?1.45:1));
   if(add>.3){damage=Math.min(100,damage+add);car.damaged=true;crashTime=.55;const alert=document.getElementById('crashAlert');alert.classList.remove('show');void alert.offsetWidth;alert.classList.add('show')}
  }
  applyEngineImpact(sevKmh,lnx,lnz);
@@ -3839,7 +3884,7 @@ function stepVehicleDynamics(dt,throttle,reverse,brake){
   const speed=Math.hypot(u,w);
   const surfT=surfaceTraction(x,z);
   // Speed-sensitive steering: keeps full keyboard lock within the tyres' grip envelope at road speed.
-  const steerLimit=vp.steerMax/(1+Math.pow(speed/(vp.steerSpeed*.6),1.55));
+  const steerLimit=vp.steerMax/(1+Math.pow(speed/(vp.steerSpeed*.58),1.73));
   const delta=car.steer*steerLimit*steerEff;lastDelta=delta;
   // Ackermann steering geometry: inner steered wheel follows a tighter radius than the outer wheel.
   let deltaL=delta,deltaR=delta;
@@ -3936,7 +3981,11 @@ function stepVehicleDynamics(dt,throttle,reverse,brake){
   const totalLong=sumFLong+fxDrag-resist+vp.mass*slopeLong,totalLat=sumFLat+fyDrag+totalLatDrag+vp.mass*slopeLat;
   const aLong=totalLong/vp.mass,aLat=totalLat/vp.mass;lastALong=aLong;lastALat=aLat;
   let rNew=r+(sumMz/Iz)*h;
-  rNew*=Math.exp(-(0.055+missing*.35)*h);
+  // Yaw damping rises only once the body is already sliding well past the grip peak: this represents tyre scrub and
+  // the pneumatic-trail stabilising moment a point-force tyre model lacks, arresting runaway spins without flattening
+  // normal cornering or low-speed drifts.
+  const bodyBeta=Math.abs(Math.atan2(w,Math.max(3,Math.abs(u))));
+  rNew*=Math.exp(-(0.055+missing*.35+Math.max(0,bodyBeta-.34)*1.15)*h);
   if(tractionControl&&speed>3&&Math.abs(u)>1.5){
    const beta=Math.atan2(w,Math.abs(u)),ex=Math.abs(beta)-.085;
    if(ex>0){const corr=-Math.sign(beta)*Math.min(2.4,ex*3.2+Math.abs(rNew)*.35);rNew+=corr*h;lastEsc=corr}
