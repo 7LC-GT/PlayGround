@@ -271,6 +271,19 @@ export const EVENTS = [
   },
 ];
 
+// Selectable custom liveries. "factory" keeps each car's original finish;
+// the others supply a primary paint, a secondary stripe/graphic colour and an
+// accent used for aero parts, calipers and interior trim.
+export const LIVERIES = [
+  { id: 'factory', name: 'Factory', factory: true, paint: null, stripe: null, accent: null },
+  { id: 'crimson', name: 'Crimson Strike', paint: 0xb11420, stripe: 0xf2efe6, accent: 0xd7b56d },
+  { id: 'azure', name: 'Azur Classic', paint: 0x1c54c4, stripe: 0xf4f1e8, accent: 0xd7b56d },
+  { id: 'solar', name: 'Solar Flare', paint: 0xe3a016, stripe: 0x171a22, accent: 0xf4f1e8 },
+  { id: 'emerald', name: 'Emerald Enduro', paint: 0x116b46, stripe: 0xf1e7c8, accent: 0xd7b56d },
+  { id: 'violet', name: 'Ultraviolet', paint: 0x5d34ba, stripe: 0xf4f1e8, accent: 0x74e0ff },
+  { id: 'monochrome', name: 'Monochrome', paint: 0xe8e5dd, stripe: 0x181b22, accent: 0xd7b56d },
+];
+
 export const CAR_MODELS = {
   // Legacy default handle kept for compatibility with existing setups.
   player: {

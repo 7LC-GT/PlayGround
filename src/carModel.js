@@ -68,6 +68,115 @@ function toCheapCarMaterial(mat) {
   return cheap;
 }
 
+// Custom liveries reuse each car's authored livery/body artwork and recolour
+// only its paint pixels, so decals, numbers and lamp details stay intact.
+// Recoloured maps are cached per source texture + palette and shared by all
+// instances of that colour scheme.
+const liveryTextureCache = new WeakMap();
+function recolorLiveryTexture(source, paintHex, stripeHex = null, opts = {}) {
+  if (!source || !source.image || typeof document === 'undefined') return source;
+  const neutral = opts.neutral === true;
+  const preserveLights = opts.preserveLights === true;
+  const key = `${paintHex}|${stripeHex ?? ''}|${neutral ? 1 : 0}|${preserveLights ? 1 : 0}`;
+  let cache = liveryTextureCache.get(source);
+  if (!cache) {
+    cache = new Map();
+    liveryTextureCache.set(source, cache);
+  }
+  if (cache.has(key)) return cache.get(key);
+  try {
+    const img = source.image;
+    const w = img.width || img.naturalWidth || img.videoWidth || 0;
+    const h = img.height || img.naturalHeight || img.videoHeight || 0;
+    if (!w || !h) return source;
+    const scale = Math.min(1, 1024 / Math.max(w, h));
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, cw, ch);
+    const pixels = ctx.getImageData(0, 0, cw, ch);
+    const d = pixels.data;
+    const pr = (paintHex >> 16) & 255;
+    const pg = (paintHex >> 8) & 255;
+    const pb = paintHex & 255;
+    const hasStripe = stripeHex != null;
+    const sr = hasStripe ? (stripeHex >> 16) & 255 : 0;
+    const sg = hasStripe ? (stripeHex >> 8) & 255 : 0;
+    const sb = hasStripe ? stripeHex & 255 : 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      // Original paint pixels are strongly red-dominant. Preserve very bright
+      // saturated reds (baked tail lamps) on the Kestrel body map.
+      const isPaint = r > 30 && r > g * 1.65 + 8 && r > b * 1.4 + 8;
+      if (isPaint) {
+        if (preserveLights && r > 185 && g < 85) continue;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const f = Math.min(1.35, Math.max(0.35, lum / 52));
+        d[i] = Math.min(255, pr * f);
+        d[i + 1] = Math.min(255, pg * f);
+        d[i + 2] = Math.min(255, pb * f);
+        continue;
+      }
+      if (hasStripe && neutral && r > 95 && g > 95 && b > 95) {
+        const max = Math.max(r, g, b);
+        const min = Math.min(r, g, b);
+        if (max > 0 && (max - min) / max < 0.18) {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          const f = Math.min(1.25, Math.max(0.6, lum / 180));
+          d[i] = Math.min(255, sr * f);
+          d[i + 1] = Math.min(255, sg * f);
+          d[i + 2] = Math.min(255, sb * f);
+        }
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.name = `${source.name || 'livery'}-${paintHex.toString(16)}`;
+    tex.colorSpace = source.colorSpace;
+    tex.flipY = source.flipY;
+    tex.wrapS = source.wrapS;
+    tex.wrapT = source.wrapT;
+    tex.magFilter = source.magFilter;
+    tex.minFilter = source.minFilter;
+    tex.anisotropy = source.anisotropy;
+    tex.generateMipmaps = source.generateMipmaps;
+    tex.channel = source.channel;
+    tex.needsUpdate = true;
+    cache.set(key, tex);
+    return tex;
+  } catch (err) {
+    console.warn('[Car model] Livery recolour failed, using factory artwork.', err);
+    return source;
+  }
+}
+
+// Vanguard has no UVs on its solid-colour body, so its twin racing stripes
+// are painted in the fragment shader from the car-local body coordinates.
+function addTwinStripeLivery(mat, stripeHex) {
+  if (!mat) return;
+  const stripe = new THREE.Color(stripeHex);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uLiveryStripe = { value: stripe };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLiveryPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvLiveryPos = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vLiveryPos;\nuniform vec3 uLiveryStripe;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          float ax = abs(vLiveryPos.x);
+          float band = smoothstep(0.05, 0.065, ax) * (1.0 - smoothstep(0.16, 0.175, ax));
+          float upper = smoothstep(0.34, 0.42, vLiveryPos.y);
+          diffuseColor.rgb = mix(diffuseColor.rgb, uLiveryStripe, band * upper * 0.95);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'vanguard-livery-twin-stripe';
+  mat.needsUpdate = true;
+}
+
 // ---------------------------------------------------------------------------
 // Template compaction
 // The cooked GLBs contain one mesh per material per rigid part (26–31 draw
@@ -339,6 +448,10 @@ export function preloadCarModels() {
 function createKestrelCarModel(template, opts = {}) {
   const root = template.scene.clone(true);
   const t = template.textures;
+  const customLivery = (opts.livery || 'factory') !== 'factory';
+  const paintMap = customLivery
+    ? recolorLiveryTexture(t.body, opts.color ?? 0x8a1322, null, { preserveLights: true })
+    : t.body;
   const makeMat = (Ctor, params) => {
     const full = new Ctor(params);
     if (!lowSpecCars) return full;
@@ -350,14 +463,14 @@ function createKestrelCarModel(template, opts = {}) {
   // The optimised Kestrel diffuse already carries the burgundy paint, livery
   // and lamp art, so the base colour stays white instead of tinting it twice.
   const paint = makeMat(THREE.MeshPhysicalMaterial, {
-    name: 'KestrelPaint', map: t.body, aoMap: t.orm, roughnessMap: t.orm, metalnessMap: t.orm,
+    name: 'KestrelPaint', map: paintMap, aoMap: t.orm, roughnessMap: t.orm, metalnessMap: t.orm,
     roughness: 1, metalness: 1, clearcoat: 0.9, clearcoatRoughness: 0.07, envMapIntensity: 1.4,
   });
   // The baked paint map is authored for PBR lighting. On software fallbacks the
   // environment reflections are gone, so a low self-lit contribution keeps the
   // burgundy body and livery readable instead of collapsing to black.
   if (lowSpecCars) {
-    paint.emissiveMap = t.body;
+    paint.emissiveMap = paintMap;
     paint.emissive = new THREE.Color(0xffffff);
     paint.emissiveIntensity = 0.32;
     paint.needsUpdate = true;
@@ -378,6 +491,7 @@ function createKestrelCarModel(template, opts = {}) {
     name: 'KestrelAccent', color: opts.accent ?? 0xd7b56d, metalness: 0.72, roughness: 0.24,
     clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.5,
   });
+  const interiorAccentColor = customLivery ? (opts.accent ?? 0xd7b56d) : 0xe8c57e;
   const tailMat = makeMat(THREE.MeshStandardMaterial, {
     name: 'KestrelTaillight', color: 0x5a0606, emissive: 0xff1a12, emissiveIntensity: 3.2,
     roughness: 0.3, metalness: 0.1,
@@ -402,9 +516,10 @@ function createKestrelCarModel(template, opts = {}) {
     emissive: 0x0b0c0f, emissiveIntensity: 0.85,
   });
   const interiorAccent = makeMat(THREE.MeshPhysicalMaterial, {
-    name: 'KestrelInteriorAccent', color: 0xe8c57e, metalness: 0.45, roughness: 0.3,
+    name: 'KestrelInteriorAccent', color: interiorAccentColor, metalness: 0.45, roughness: 0.3,
     clearcoat: 0.7, clearcoatRoughness: 0.2, envMapIntensity: 1.35,
-    emissive: 0x3b2a12, emissiveIntensity: 0.8,
+    emissive: customLivery ? new THREE.Color(interiorAccentColor).multiplyScalar(0.28) : 0x3b2a12,
+    emissiveIntensity: 0.8,
   });
   const interiorGlow = new THREE.MeshBasicMaterial({
     name: 'KestrelInteriorGlow', color: 0xffc46b, toneMapped: false,
@@ -479,6 +594,7 @@ function createKestrelCarModel(template, opts = {}) {
 // cockpit, detailed engine bay, separate spinning wheels and fixed calipers.
 function createVanguardCarModel(template, opts = {}) {
   const root = template.scene.clone(true);
+  const customLivery = (opts.livery || 'factory') !== 'factory';
   const baseMats = new Map();
   template.scene.traverse((o) => {
     if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
@@ -506,6 +622,7 @@ function createVanguardCarModel(template, opts = {}) {
   const paint = fit(paintSource, true);
   paint.name = 'Paint';
   paint.color.set(color);
+  if (customLivery) addTwinStripeLivery(paint, opts.stripe ?? 0xf4f1e8);
   if (lowSpecCars) {
     paint.emissive = paint.color.clone().multiplyScalar(0.18);
     paint.needsUpdate = true;
@@ -546,6 +663,33 @@ function createVanguardCarModel(template, opts = {}) {
   ownedMats.add(drlMat);
   ownedMats.add(reverseMat);
 
+  // Per-car calipers and interior trim follow the livery accent.
+  const caliperBase = baseMats.get('Caliper');
+  const caliper = fit(caliperBase ? caliperBase.clone() : new THREE.MeshStandardMaterial({
+    name: 'Caliper', color: 0xc0281c, metalness: 0.35, roughness: 0.3,
+  }), false);
+  if (!ownedMats.has(caliper)) ownedMats.add(caliper);
+  caliper.name = 'Caliper';
+  if (customLivery) caliper.color.set(opts.accent ?? opts.color ?? 0xd7b56d);
+
+  const interiorAccentBase = baseMats.get('InteriorAccent');
+  const interiorAccentMat = fit(interiorAccentBase ? interiorAccentBase.clone() : new THREE.MeshStandardMaterial({
+    name: 'InteriorAccent', color: 0x17356f, metalness: 0.35, roughness: 0.36,
+  }), false);
+  if (!ownedMats.has(interiorAccentMat)) ownedMats.add(interiorAccentMat);
+  interiorAccentMat.name = 'InteriorAccent';
+  if (customLivery) {
+    const trimColor = opts.accent ?? opts.stripe ?? 0xd7b56d;
+    interiorAccentMat.color.set(trimColor);
+    interiorAccentMat.emissive = new THREE.Color(trimColor).multiplyScalar(0.22);
+    interiorAccentMat.emissiveIntensity = 0.65;
+  } else {
+    // Keep the factory cabin trim boosted exactly as the shared interior tune.
+    interiorAccentMat.emissive = new THREE.Color(0x17356f);
+    interiorAccentMat.emissiveIntensity = 0.75;
+  }
+  interiorAccentMat.needsUpdate = true;
+
   // Slight self-lit base keeps the dark cabin trims readable at dusk and in
   // the cockpit camera without washing out the dashboard shapes.
   const interiorTune = {
@@ -562,6 +706,8 @@ function createVanguardCarModel(template, opts = {}) {
     ['Headlight', headMat],
     ['Taillight', tailMat],
     ['Indicator', amberMat],
+    ['Caliper', caliper],
+    ['InteriorAccent', interiorAccentMat],
   ]);
   const cheapCache = new Map();
   const tuned = new Set();
@@ -620,7 +766,7 @@ function createVanguardCarModel(template, opts = {}) {
     root, body, wheels,
     mats: {
       paint, tailMat, reverseMat, headMat, drlMat, glass,
-      accentMat: baseMats.get('Caliper') || paint, amberMat,
+      accentMat: caliper, amberMat,
     },
     dims: { length: 4.64, width: 1.98, height: 1.24 },
     cabinMeshes,
@@ -643,6 +789,7 @@ function createVanguardCarModel(template, opts = {}) {
 // materials to flat colours so software rasterisers stay fast.
 function createSportsterCarModel(template, opts = {}) {
   const root = template.scene.clone(true);
+  const customLivery = (opts.livery || 'factory') !== 'factory';
   const baseMats = new Map();
   template.scene.traverse((o) => {
     if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
@@ -677,9 +824,16 @@ function createSportsterCarModel(template, opts = {}) {
   }));
   paint.name = 'Paint';
   if (paint.map) {
-    // The livery map already carries the red paint and stripes; keep it
-    // untinted so the white graphics stay crisp.
+    // The livery map already carries the paint and stripes; keep it untinted
+    // so the white graphics stay crisp. Custom schemes recolour only the red
+    // paint and grey stripe/graphic pixels, preserving the logos and numbers.
     paint.color.setRGB(1, 1, 1);
+    if (customLivery) {
+      paint.map = recolorLiveryTexture(paint.map, color, opts.stripe ?? null, {
+        neutral: opts.stripe != null,
+      });
+      paint.needsUpdate = true;
+    }
     if (lowSpecCars) {
       paint.emissiveMap = paint.map;
       paint.emissive = new THREE.Color(0xffffff);
@@ -718,12 +872,41 @@ function createSportsterCarModel(template, opts = {}) {
   ownedMats.add(reverseMat);
   ownedMats.add(amberMat);
 
+  const liveryPart = (name, colorHex) => {
+    const source = baseMats.get(name);
+    const mat = source ? source.clone() : new THREE.MeshStandardMaterial({ name });
+    ownedMats.add(mat);
+    if (source?.map) {
+      mat.map = recolorLiveryTexture(source.map, colorHex, null, {});
+      mat.color.setRGB(1, 1, 1);
+    } else {
+      mat.color.setHex(colorHex);
+    }
+    mat.needsUpdate = true;
+    if (lowSpecCars) {
+      const cm = toCheapCarMaterial(mat);
+      if (cm !== mat) {
+        ownedMats.delete(mat);
+        mat.dispose();
+        ownedMats.add(cm);
+        cm.name = name;
+        return cm;
+      }
+    }
+    return mat;
+  };
+
   const overrides = new Map([
     ['Paintjob', paint],
     ['Headlight', headMat],
     ['Taillight', tailMat],
     ['Glass', glass],
   ]);
+  if (customLivery) {
+    const accent = opts.accent ?? 0xd7b56d;
+    overrides.set('Frame', liveryPart('Frame', accent));
+    overrides.set('Klotz', liveryPart('Klotz', accent));
+  }
   root.traverse((o) => {
     if (!o.isMesh) return;
     const mat = o.material;

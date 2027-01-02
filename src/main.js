@@ -20,7 +20,7 @@ import { GameAudio } from './audio.js';
 import { WeatherSystem } from './weather.js';
 import { AmbientRacers } from './ambientRacers.js';
 import { TrafficCars } from './traffic.js';
-import { EVENTS, WORLD, ROADS, REGION_NAMES, FIELDS, CAR_MODELS } from './config.js';
+import { EVENTS, WORLD, ROADS, REGION_NAMES, FIELDS, CAR_MODELS, LIVERIES } from './config.js';
 import { prepareEvents, sampleRoute, samplePath, aiSpeedAt, isLoopEvent, isTimedEvent } from './events.js';
 import { terrainHeight, terrainNormal, regionAt } from './terrain.js';
 import { clamp, lerp, damp, angleDiff, formatTime, formatShortTime, formatScore, TAU } from './utils.js';
@@ -35,6 +35,9 @@ const fmtInt = (n) => Math.round(n).toLocaleString('en-US');
 const VEHICLES = CAR_MODELS.vehicles;
 const DEFAULT_VEHICLE_ID = CAR_MODELS.player.model || 'kestrel-r';
 const PROFILE_KEY = 'horizons-profile-v1';
+const DEFAULT_LIVERY_ID = 'factory';
+const LIVERIES_BY_ID = Object.fromEntries(LIVERIES.map((livery) => [livery.id, livery]));
+const hexCss = (n) => '#' + ((n ?? 0x888888) >>> 0).toString(16).padStart(6, '0');
 const eventVehicleId = (ev) => ev.vehicle || ((ev.type === 'timeattack' || ev.type === 'hillclimb') ? 'kestrel-r' : 'vanguard');
 const eventEligibleIds = (ev) => {
   const ids = Array.isArray(ev.vehicles) && ev.vehicles.length ? ev.vehicles : [eventVehicleId(ev)];
@@ -152,6 +155,12 @@ let ambientRacers = null;
 let traffic = null;
 let ownedVehicles = new Set([DEFAULT_VEHICLE_ID]);
 let selectedVehicleId = DEFAULT_VEHICLE_ID;
+let vehicleLiveries = Object.fromEntries(Object.keys(VEHICLES).map((id) => [id, DEFAULT_LIVERY_ID]));
+const getLiveryId = (vehicleId) => (LIVERIES_BY_ID[vehicleLiveries[vehicleId]] ? vehicleLiveries[vehicleId] : DEFAULT_LIVERY_ID);
+const getVehicleLivery = (vehicleId) => LIVERIES_BY_ID[getLiveryId(vehicleId)] || LIVERIES_BY_ID[DEFAULT_LIVERY_ID];
+const liveryColors = (cfg, livery) => (livery && !livery.factory
+  ? { color: livery.paint, stripe: livery.stripe, accent: livery.accent }
+  : { color: cfg.color, stripe: cfg.stripe, accent: cfg.accent });
 const garageState = { open: false, pausedGame: false, returnToResults: false };
 
 // Camera
@@ -203,6 +212,12 @@ function loadProfile() {
     if (typeof saved.selectedVehicle === 'string' && VEHICLES[saved.selectedVehicle] && ownedVehicles.has(saved.selectedVehicle)) {
       selectedVehicleId = saved.selectedVehicle;
     }
+    const savedLiveries = saved.liveries && typeof saved.liveries === 'object' ? saved.liveries : {};
+    vehicleLiveries = {};
+    for (const id of Object.keys(VEHICLES)) {
+      const wanted = savedLiveries[id];
+      vehicleLiveries[id] = typeof wanted === 'string' && LIVERIES_BY_ID[wanted] ? wanted : DEFAULT_LIVERY_ID;
+    }
   } catch (_) {}
 }
 
@@ -212,6 +227,7 @@ function saveProfile() {
       credits: Math.round(game.credits),
       ownedVehicles: [...ownedVehicles],
       selectedVehicle: selectedVehicleId,
+      liveries: { ...vehicleLiveries },
     }));
   } catch (_) {}
 }
@@ -224,19 +240,21 @@ function updateCarMeta() {
 
 function createPlayerVehicle(id = selectedVehicleId) {
   const cfg = VEHICLES[id] || VEHICLES[DEFAULT_VEHICLE_ID];
+  const livery = getVehicleLivery(cfg.id);
+  const colors = liveryColors(cfg, livery);
   const v = new Vehicle(scene, {
-    color: cfg.color, stripe: cfg.stripe, accent: cfg.accent, plate: cfg.plate,
-    model: cfg.model, isPlayer: true,
+    color: colors.color, stripe: colors.stripe, accent: colors.accent, plate: cfg.plate,
+    model: cfg.model, livery: livery.id, isPlayer: true,
   });
   v.yOffset = 0.02;
   v.vehicleId = cfg.id;
   return v;
 }
 
-function applyPlayerVehicle(id, { persist = true, notify = false } = {}) {
+function applyPlayerVehicle(id, { persist = true, notify = false, force = false } = {}) {
   const cfg = VEHICLES[id];
   if (!cfg || !ownedVehicles.has(id) || !scene) return false;
-  if (player && player.vehicleId === id) {
+  if (player && player.vehicleId === id && !force) {
     selectedVehicleId = id;
     updateCarMeta();
     if (persist) saveProfile();
@@ -263,6 +281,19 @@ function applyPlayerVehicle(id, { persist = true, notify = false } = {}) {
   renderEventList();
   if (mapState.open) renderEventDetail();
   if (notify) toast(`Now driving · ${cfg.name}`, cfg.spec, '#4ad9ff', 1900);
+  return true;
+}
+
+function setVehicleLivery(vehicleId, liveryId, opts = {}) {
+  const cfg = VEHICLES[vehicleId];
+  const livery = LIVERIES_BY_ID[liveryId];
+  if (!cfg || !livery) return false;
+  if (getLiveryId(vehicleId) === liveryId) return true;
+  vehicleLiveries[vehicleId] = liveryId;
+  const active = !!(player && player.vehicleId === cfg.id && selectedVehicleId === cfg.id);
+  if (active) applyPlayerVehicle(cfg.id, { persist: false, force: true, notify: false });
+  if (opts.persist !== false) saveProfile();
+  renderGarage();
   return true;
 }
 
@@ -323,8 +354,15 @@ function renderGarage() {
     const affordable = game.credits >= (cfg.price || 0);
     const priceLabel = cfg.price > 0 ? `${fmtInt(cfg.price)} CR` : 'Included';
     const deficit = Math.max(0, (cfg.price || 0) - game.credits);
-    const swatch = '#' + (cfg.color || 0x888888).toString(16).padStart(6, '0');
+    const livery = getVehicleLivery(id);
+    const cardColors = liveryColors(cfg, livery);
+    const swatch = hexCss(cardColors.color);
     const stats = (cfg.stats || []).map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
+    const liveryButtons = LIVERIES.map((item) => {
+      const lc = item.factory ? { paint: cfg.color, stripe: cfg.stripe } : { paint: item.paint, stripe: item.stripe };
+      const active = livery.id === item.id;
+      return `<button type="button" class="livery-chip${active ? ' active' : ''}" data-vehicle-id="${id}" data-livery-id="${item.id}" title="${item.name}" aria-label="${cfg.shortName || cfg.name}: ${item.name}" aria-pressed="${active ? 'true' : 'false'}" style="--sw-paint:${hexCss(lc.paint)};--sw-stripe:${hexCss(lc.stripe)}"><i></i></button>`;
+    }).join('');
     let action;
     if (!owned) {
       action = `<button class="btn-primary garage-action" data-vehicle-action="buy" data-vehicle-id="${id}" ${affordable ? '' : 'disabled'}>
@@ -347,6 +385,10 @@ function renderGarage() {
       </div>
       <p class="garage-desc">${cfg.desc || ''}</p>
       <div class="garage-stats">${stats}</div>
+      <div class="garage-livery">
+        <div class="garage-livery-head"><small>LIVERY</small><b>${livery.name}</b></div>
+        <div class="garage-livery-row" role="group" aria-label="Livery options">${liveryButtons}</div>
+      </div>
       <div class="garage-car-foot">
         <span class="garage-price">${owned ? (selected ? 'In your active slot' : 'In your garage') : `Price · ${priceLabel}`}</span>
         ${action}
@@ -512,8 +554,9 @@ async function boot() {
     // High-detail hero + traffic car assets
     await preloadCarModels();
 
-    // Persistent profile: credits, owned vehicles and active selection
+    // Persistent profile: credits, owned vehicles, active selection and liveries
     loadProfile();
+    saveProfile();
 
     // Player vehicle
     player = createPlayerVehicle(selectedVehicleId);
@@ -552,8 +595,8 @@ async function boot() {
     // Small debug / automation surface (used by the headless test harness).
     window.__DH = {
       game, world, cam, renderer, scene, camera, startGame, startEvent, openMap, closeMap, togglePause,
-      vehicles: VEHICLES, eventVehicleId, openGarage, closeGarage, selectVehicle, buyVehicle, renderGarage,
-      applyPlayerVehicle, saveProfile,
+      vehicles: VEHICLES, liveries: LIVERIES, eventVehicleId, eventEligibleIds, openGarage, closeGarage,
+      selectVehicle, buyVehicle, setVehicleLivery, renderGarage, applyPlayerVehicle, saveProfile,
       goTo: (x, z, yaw = 0) => placePlayer(x, z, yaw, 0, true),
       tick: (dt = 1 / 60, n = 1) => { for (let i = 0; i < n; i++) updateFrame(dt); updateHud(0); drawMinimap(); },
       setWeather: (id, dur = 0) => weather.force(id, dur),
@@ -561,6 +604,8 @@ async function boot() {
       get player() { return player; },
       get ownedVehicles() { return ownedVehicles; },
       get selectedVehicleId() { return selectedVehicleId; },
+      get vehicleLiveries() { return { ...vehicleLiveries }; },
+      get currentLivery() { return player ? getLiveryId(player.vehicleId) : null; },
       get race() { return race; },
       get input() { return input; },
       get skill() { return skill; },
@@ -2420,6 +2465,12 @@ function bindUI(renderer, camera) {
   dom.garageClose?.addEventListener('click', () => closeGarage());
   dom.garageOverlay?.addEventListener('pointerdown', (e) => { if (e.target === dom.garageOverlay) closeGarage(); });
   dom.garageList?.addEventListener('click', (e) => {
+    const liveryBtn = e.target.closest('[data-livery-id]');
+    if (liveryBtn) {
+      audio.click();
+      setVehicleLivery(liveryBtn.dataset.vehicleId, liveryBtn.dataset.liveryId);
+      return;
+    }
     const btn = e.target.closest('[data-vehicle-action]');
     if (!btn) return;
     const id = btn.dataset.vehicleId;
