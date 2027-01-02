@@ -11,7 +11,7 @@ const _e = new THREE.Euler();
 const _p = new THREE.Vector3();
 const _s = new THREE.Vector3(1, 1, 1);
 
-function R(w, h, d, r = 0.02, seg = 3) {
+function roundedBox(w, h, d, r = 0.02, seg = 3) {
   return new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001));
 }
 
@@ -43,7 +43,12 @@ function buildMerged(parts, material, name, cast) {
   return mesh;
 }
 
-export function addKestrelBodyKit(body, mats) {
+export function addKestrelBodyKit(body, mats, opts = {}) {
+  // Software rasterisers are vertex-bound on the dense rounded-box kit. One
+  // corner segment keeps the same wing, splitter, skirts and diffuser with
+  // their bevel silhouette at ~13k -> ~2.7k triangles.
+  const segLimit = opts.lowSpec ? 1 : Infinity;
+  const R = (w, h, d, r = 0.02, seg = 3) => roundedBox(w, h, d, r, Math.min(seg, segLimit));
   const carbon = [], accent = [], tail = [];
 
   // ---- Rear wing: swan-neck pylons, main plane, gurney flap, endplates ----

@@ -46,7 +46,10 @@ export class Vehicle {
     // Steering wheel turns with the front wheels (~5.2:1 ratio) and the
     // cockpit screens refresh from live telemetry.
     if (this.model.steering) this.model.steering.spin.rotation.z = p.steer * 5.2;
-    this.model.interior?.update(dt || 0, p);
+    // Cockpit displays repaint a 512px canvas; skip it when software mode
+    // keeps the cabin group hidden outside the interior camera.
+    const interior = this.model.interior;
+    if (interior && interior.group?.visible !== false) interior.update?.(dt || 0, p);
     // lights — warmed by the weather (rain / overcast turn the lamps up)
     const m = this.model.mats;
     const boost = this.lightBoost ?? 0;

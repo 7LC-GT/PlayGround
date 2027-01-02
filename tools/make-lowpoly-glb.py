@@ -298,6 +298,9 @@ if __name__ == '__main__':
     # livery UVs and animated wheel/steering nodes intact.
     simplify(f'{base}/public/models/vanguard.glb', f'{base}/public/models/vanguard-low.glb', 0.115, False)
     simplify(f'{base}/public/models/kestrel-r.glb', f'{base}/public/models/kestrel-r-low.glb', 0.13, True)
+    # Cockpit steering wheel: preserve the rim, spokes and texture UVs but
+    # cluster the dense source mesh for software rasterisers.
+    simplify(f'{base}/public/models/kestrel-steering-wheel.glb', f'{base}/public/models/kestrel-steering-wheel-low.glb', 0.02, True)
     # Sportster GTS: keep the livery UVs while clustering wheels and
     # mechanical parts without UV keys so its software variant stays in the
     # same triangle budget as the other hero cars. Tiny lamp/mirror parts are

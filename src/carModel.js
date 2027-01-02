@@ -398,13 +398,14 @@ async function loadKestrelTemplate(loader, base) {
     const tex = await texLoader.loadAsync(`${base}${file}`);
     tex.flipY = false;
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    tex.anisotropy = 4;
+    // Anisotropic filtering is emulated in software; skip it on low-spec cars.
+    tex.anisotropy = lowSpecCars ? 1 : 4;
     tex.needsUpdate = true;
     return tex;
   };
   const [gltf, wheelGltf, body, orm, tireNormal, tireOrm] = await Promise.all([
     loader.loadAsync(`${base}${lowSpecCars ? LOW_CAR_MODEL_FILES['kestrel-r'] : CAR_MODEL_FILES['kestrel-r']}`),
-    loader.loadAsync(`${base}models/kestrel-steering-wheel.glb`).catch((err) => {
+    loader.loadAsync(`${base}models/${lowSpecCars ? 'kestrel-steering-wheel-low.glb' : 'kestrel-steering-wheel.glb'}`).catch((err) => {
       console.warn('[Car model] Could not load Kestrel steering wheel, using fallback.', err);
       return null;
     }),
@@ -558,12 +559,12 @@ function createKestrelCarModel(template, opts = {}) {
     if (pivot && spin) wheels.push({ pivot, spin, outer, front });
   }
 
-  const kitMeshes = addKestrelBodyKit(body, { carbon, accent, tail: tailMat });
+  const kitMeshes = addKestrelBodyKit(body, { carbon, accent, tail: tailMat }, { lowSpec: lowSpecCars });
   const interior = opts.isPlayer !== false
     ? addKestrelInterior(body, {
       leather, alcantara, metal: interiorMetal, carbon: interiorCarbon, accent: interiorAccent,
       glow: interiorGlow, lowSpec: lowSpecCars,
-    }, { wheel: template.wheel })
+    }, { wheel: template.wheel, lowSpec: lowSpecCars })
     : null;
   const ownedMats = new Set([
     paint, tire, glass, carbon, accent, tailMat, headMat, drlMat, reverseMat, amberMat,

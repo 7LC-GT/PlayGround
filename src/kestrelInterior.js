@@ -12,7 +12,7 @@ const _e = new THREE.Euler();
 const _p = new THREE.Vector3();
 const _s = new THREE.Vector3(1, 1, 1);
 
-function R(w, h, d, r = 0.02, seg = 3) {
+function roundedBox(w, h, d, r = 0.02, seg = 3) {
   return new RoundedBoxGeometry(w, h, d, seg, Math.min(r, w / 2 - 0.001, h / 2 - 0.001, d / 2 - 0.001));
 }
 
@@ -202,6 +202,10 @@ function makeInfotainmentScreen() {
 // ---------------------------------------------------------------------------
 export function addKestrelInterior(body, mats, opts = {}) {
   const { leather, alcantara, metal, carbon, accent, glow } = mats;
+  // The cockpit is only shown by the interior camera on software renderers,
+  // so keep its layout and materials but thin the rounded-box subdivisions.
+  const segLimit = (opts.lowSpec || mats.lowSpec) ? 1 : Infinity;
+  const R = (w, h, d, r = 0.02, seg = 3) => roundedBox(w, h, d, r, Math.min(seg, segLimit));
   const leatherParts = [], alcantaraParts = [], carbonParts = [], accentParts = [], metalParts = [], glowParts = [];
   const addTo = (arr, geo, x, y, z, rx = 0, ry = 0, rz = 0) => arr.push({ geo, x, y, z, rx, ry, rz });
 
