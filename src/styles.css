@@ -1220,4 +1220,31 @@ html.software-gl *::after {
   -webkit-backdrop-filter: none !important;
   animation: none !important;
   transition-duration: 0.001s !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+  filter: none !important;
+}
+
+/* A fixed full-viewport HUD wrapper is blended over the WebGL canvas as one
+   giant translucent layer by the CPU compositor. Dropping the wrapper box
+   leaves each chip, minimap and speedometer in its own small layer. */
+html.software-gl #hud { display: contents; }
+
+/* The menu used three full-screen translucent layers (gradient, vignette,
+   scanline + mix-blend-mode) over the animated scene. Keep the readable
+   left-hand shading, drop the full-screen overlays and blend passes. */
+html.software-gl #menu {
+  background: none !important;
+  --sw-menu-backdrop: 1;
+}
+html.software-gl #menu::after,
+html.software-gl .menu-shade { display: none !important; }
+html.software-gl #menu::before {
+  content: '';
+  position: absolute; left: 0; top: 0; bottom: 0;
+  width: min(64%, 860px);
+  pointer-events: none;
+  background:
+    linear-gradient(0deg, rgba(3, 7, 14, 0.72) 0%, rgba(3, 7, 14, 0) 48%),
+    linear-gradient(90deg, rgba(4, 9, 18, 0.92) 0%, rgba(4, 9, 18, 0.74) 55%, rgba(4, 9, 18, 0) 100%);
 }

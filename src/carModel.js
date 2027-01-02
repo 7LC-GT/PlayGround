@@ -55,16 +55,15 @@ function toCheapCarMaterial(mat) {
     emissive: mat.emissive, emissiveIntensity: mat.emissiveIntensity,
     emissiveMap: mat.emissiveMap || null, alphaTest: mat.alphaTest || 0,
   };
-  let cheap;
-  const glossy = /Paint|Glass|Rim|Tyre|Carbon|Accent|BodyOpaque|WheelSpin|Leather|Metal|Chrome|Caliper|Rubber/i.test(name);
-  if (glossy) {
-    cheap = new THREE.MeshPhongMaterial({
-      ...common, shininess: /Paint|Glass/i.test(name) ? 90 : 42,
-      specular: new THREE.Color(/Paint/i.test(name) ? 0x8a8a8a : 0x3a3a3a),
-    });
-  } else {
-    cheap = new THREE.MeshLambertMaterial(common);
-  }
+  // Per-pixel Phong specular is expensive for SwiftShader, and every car's
+  // bodywork fills a large part of the screen. Lambert keeps the mapped
+  // paint, liveries, emissive lamps and fog while moving lighting to the
+  // vertex stage, which is dramatically cheaper in software.
+  const cheap = new THREE.MeshLambertMaterial({
+    ...common,
+    depthWrite: mat.depthWrite !== false,
+    fog: mat.fog !== false,
+  });
   cheap.name = name;
   if (mat.transparent) cheap.depthWrite = mat.depthWrite !== false;
   return cheap;

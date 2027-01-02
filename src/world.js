@@ -145,6 +145,7 @@ export class World {
     this.colliders = [];
     this.routes = {};
     this.sampleGrid = new Map();
+    this.softwareStaticLods = [];
     this.sunDir = new THREE.Vector3(-0.84, 0.205, 0.31).normalize();
     this.rng = mulberry32(20260714);
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -173,7 +174,6 @@ export class World {
     const convert = (mat) => {
       if (!mat || (!mat.isMeshStandardMaterial && !mat.isMeshPhysicalMaterial)) return mat;
       if (cache.has(mat)) return cache.get(mat);
-      const glossy = (mat.metalness || 0) > 0.35 || (mat.roughness || 0) < 0.35;
       const opts = {
         color: mat.color, map: mat.map || null,
         transparent: !!mat.transparent, opacity: mat.opacity ?? 1,
@@ -184,19 +184,11 @@ export class World {
         alphaTest: mat.alphaTest || 0,
         depthWrite: mat.depthWrite !== false,
         fog: mat.fog !== false,
-        normalMap: mat.normalMap || null,
-        normalScale: mat.normalScale ? mat.normalScale.clone() : new THREE.Vector2(1, 1),
       };
-      let cheap;
-      if (glossy) {
-        cheap = new THREE.MeshPhongMaterial({
-          ...opts, shininess: 42, specular: new THREE.Color(0x3a3a3a),
-        });
-      } else {
-        delete opts.normalMap;
-        delete opts.normalScale;
-        cheap = new THREE.MeshLambertMaterial(opts);
-      }
+      // Software rasterisers pay per fragment for Phong specular; Lambert
+      // keeps the colours, textures and baked emissives at a fraction of the
+      // shader cost across every prop, building and traffic car.
+      const cheap = new THREE.MeshLambertMaterial(opts);
       cheap.name = mat.name || '';
       cache.set(mat, cheap);
       return cheap;
@@ -347,8 +339,16 @@ export class World {
     const triCount = Math.floor(pos.count / 3);
     const cells = new Map();
     const pa = pos.array;
+    // Longest squared edge per triangle. Distant LODs drop triangles smaller
+    // than a pixel footprint (window slats, shutter rails, trim), while the
+    // structural walls and roofs remain.
+    const edge2 = new Float32Array(triCount);
     for (let t = 0; t < triCount; t++) {
       const i = t * 9;
+      const e1 = (pa[i + 3] - pa[i]) ** 2 + (pa[i + 4] - pa[i + 1]) ** 2 + (pa[i + 5] - pa[i + 2]) ** 2;
+      const e2 = (pa[i + 6] - pa[i]) ** 2 + (pa[i + 7] - pa[i + 1]) ** 2 + (pa[i + 8] - pa[i + 2]) ** 2;
+      const e3 = (pa[i + 6] - pa[i + 3]) ** 2 + (pa[i + 7] - pa[i + 4]) ** 2 + (pa[i + 8] - pa[i + 5]) ** 2;
+      edge2[t] = Math.max(e1, e2, e3);
       const cx = (pa[i] + pa[i + 3] + pa[i + 6]) / 3;
       const cz = (pa[i + 2] + pa[i + 5] + pa[i + 8]) / 3;
       const key = `${Math.floor(cx / cellSize)},${Math.floor(cz / cellSize)}`;
@@ -359,21 +359,51 @@ export class World {
     const attrs = Object.keys(merged.attributes).map((name) => ({
       name, itemSize: merged.attributes[name].itemSize, array: merged.attributes[name].array,
     }));
-    for (const [key, tris] of cells) {
+    // [max nearest-box distance, minimum longest edge] for each reduced level.
+    const levels = [
+      { maxDist: 150, minEdge: 0.0 },
+      { maxDist: 320, minEdge: 0.9 },
+      { maxDist: 520, minEdge: 2.0 },
+      { maxDist: Infinity, minEdge: 3.5 },
+    ];
+    const buildGeometry = (tris, minEdge) => {
+      const keep = minEdge > 0 ? tris.filter((t) => edge2[t] >= minEdge * minEdge) : tris;
+      if (!keep.length) return null;
       const g = new THREE.BufferGeometry();
-      const verts = tris.length * 3;
+      const verts = keep.length * 3;
       for (const a of attrs) {
         const out = new Float32Array(verts * a.itemSize);
         const stride = 3 * a.itemSize;
         const src = a.array;
         let o = 0;
-        for (let k = 0; k < tris.length; k++) {
-          const base = tris[k] * stride;
+        for (let k = 0; k < keep.length; k++) {
+          const base = keep[k] * stride;
           for (let j = 0; j < stride; j++) out[o++] = src[base + j];
         }
         g.setAttribute(a.name, new THREE.BufferAttribute(out, a.itemSize));
       }
-      const mesh = new THREE.Mesh(g, mat);
+      g.computeBoundingBox();
+      return g;
+    };
+    for (const [key, tris] of cells) {
+      const geos = [];
+      const unique = [];
+      for (const lvl of levels) {
+        let g = buildGeometry(tris, lvl.minEdge);
+        // Small chunks and repeated thresholds reuse the previous geometry.
+        if (!g) continue;
+        const prev = unique.length ? unique[unique.length - 1].geo : null;
+        if (prev && g.attributes.position.count === prev.attributes.position.count) {
+          g.dispose();
+          g = prev;
+        } else {
+          unique.push({ geo: g, minEdge: lvl.minEdge });
+        }
+        geos.push({ geo: g, maxDist: lvl.maxDist });
+      }
+      const baseGeo = geos[0]?.geo;
+      if (!baseGeo) continue;
+      const mesh = new THREE.Mesh(baseGeo, mat);
       mesh.name = `Static_${mat.name || 'mat'}_${key}`;
       mesh.castShadow = first.castShadow;
       mesh.receiveShadow = first.receiveShadow;
@@ -382,8 +412,34 @@ export class World {
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
       this.scene.add(mesh);
+      const bb = baseGeo.boundingBox;
+      this.softwareStaticLods.push({
+        mesh,
+        minX: bb.min.x, maxX: bb.max.x,
+        minY: bb.min.y, maxY: bb.max.y,
+        minZ: bb.min.z, maxZ: bb.max.z,
+        geos, level: 0,
+      });
     }
     merged.dispose();
+  }
+
+  updateSoftwareStaticLod(camera) {
+    const cam = camera.position;
+    for (const entry of this.softwareStaticLods) {
+      const dx = cam.x < entry.minX ? entry.minX - cam.x : cam.x > entry.maxX ? cam.x - entry.maxX : 0;
+      const dy = cam.y < entry.minY ? entry.minY - cam.y : cam.y > entry.maxY ? cam.y - entry.maxY : 0;
+      const dz = cam.z < entry.minZ ? entry.minZ - cam.z : cam.z > entry.maxZ ? cam.z - entry.maxZ : 0;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      let level = entry.geos.length - 1;
+      for (let i = 0; i < entry.geos.length; i++) {
+        if (d <= entry.geos[i].maxDist) { level = i; break; }
+      }
+      if (level !== entry.level) {
+        entry.level = level;
+        entry.mesh.geometry = entry.geos[level].geo;
+      }
+    }
   }
 
   makeTextures() {
@@ -646,7 +702,9 @@ export class World {
   buildTerrain() {
     const size = WORLD.size;
     const tier = this.isSoftware ? 'low' : this.quality;
-    const seg = tier === 'ultra' ? 240 : tier === 'high' ? 208 : tier === 'medium' ? 176 : this.isSoftware ? 80 : 128;
+    const seg = this.isSoftware
+      ? (this.quality === 'ultra' ? 64 : this.quality === 'low' ? 44 : 52)
+      : tier === 'ultra' ? 240 : tier === 'high' ? 208 : tier === 'medium' ? 176 : 128;
     const geo = new THREE.PlaneGeometry(size, size, seg, seg);
     geo.rotateX(-Math.PI / 2);
     const pos = geo.attributes.position;
@@ -951,6 +1009,7 @@ export class World {
       this.materials.water.normalMap.offset.set(time * 0.012, time * 0.007);
     }
     updateScatterCulling(this.scatterMeshes, camera, dt || 0);
+    if (this.softwareStaticLods.length) this.updateSoftwareStaticLod(camera);
     for (const a of this.animated) a(dt, time, camera);
     if (focus) {
       this.sun.position.copy(focus).addScaledVector(this.sunDir, 260);

@@ -399,10 +399,10 @@ export function addKestrelInterior(body, mats, opts = {}) {
     wheelRoot.traverse((o) => { if (o.isMesh && !firstSrc) firstSrc = o.material; });
     if (firstSrc) {
       if (mats.lowSpec) {
-        wheelMat = new THREE.MeshPhongMaterial({
+        wheelMat = new THREE.MeshLambertMaterial({
           name: 'KestrelSteeringWheel', map: firstSrc.map || null, color: 0xffffff,
           emissive: new THREE.Color(0x666666), emissiveMap: firstSrc.map || null,
-          emissiveIntensity: 0.7, specular: 0x4a4a4a, shininess: 54,
+          emissiveIntensity: 0.7,
         });
         wheelRoot.traverse((o) => { if (o.isMesh) { o.material = wheelMat; o.castShadow = false; o.receiveShadow = false; } });
       } else {

@@ -47,8 +47,12 @@ export function addKestrelBodyKit(body, mats, opts = {}) {
   // Software rasterisers are vertex-bound on the dense rounded-box kit. One
   // corner segment keeps the same wing, splitter, skirts and diffuser with
   // their bevel silhouette at ~13k -> ~2.7k triangles.
-  const segLimit = opts.lowSpec ? 1 : Infinity;
-  const R = (w, h, d, r = 0.02, seg = 3) => roundedBox(w, h, d, r, Math.min(seg, segLimit));
+  // Low-spec keeps the exact aero parts and placement but uses crisp boxes
+  // instead of bevelled rounded boxes (rounded corners alone were ~2.7k tris).
+  const segLimit = opts.lowSpec ? 0 : Infinity;
+  const R = (w, h, d, r = 0.02, seg = 3) => (
+    opts.lowSpec ? new THREE.BoxGeometry(w, h, d) : roundedBox(w, h, d, r, Math.min(seg, segLimit))
+  );
   const carbon = [], accent = [], tail = [];
 
   // ---- Rear wing: swan-neck pylons, main plane, gurney flap, endplates ----
