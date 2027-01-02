@@ -12,6 +12,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { AfterimagePass } from 'three/addons/postprocessing/AfterimagePass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { FXAAPass } from 'three/addons/postprocessing/FXAAPass.js';
 
 import { World } from './world.js';
 import { Vehicle } from './vehicle.js';
@@ -176,6 +177,15 @@ const cam = {
   fov: 58,
   snap: true,
 };
+
+// Anti-aliasing: 4x supersampling (2x linear resolution) on hardware plus the
+// MSAA scene target and a final FXAA pass. Software rasterisers keep their
+// adaptive low resolution and rely on FXAA for edge smoothing.
+const AA_SUPERSAMPLE = 2;
+const MAX_SUPERSAMPLED_RATIO = 2;
+const withAASupersample = (ratio, software) => (
+  software ? ratio : Math.min(MAX_SUPERSAMPLED_RATIO, ratio * AA_SUPERSAMPLE)
+);
 
 const settings = {
   quality: 'medium',
@@ -513,12 +523,13 @@ async function boot() {
     // SwiftShader is vertex/draw-bound at these scene sizes: lowering the
     // render scale below ~0.5 buys almost no frame time while visibly
     // softening the image, so keep software resolutions in the 0.42-0.62 band.
-    const initialPixelRatio = softwareGL
+    const basePixelRatio = softwareGL
       ? (initialQuality === 'ultra' ? 0.62 : initialQuality === 'high' ? 0.56 : initialQuality === 'medium' ? 0.5 : 0.42)
       : initialQuality === 'ultra' ? 1.15
       : initialQuality === 'high' ? 1
       : initialQuality === 'medium' ? Math.min(window.devicePixelRatio || 1, 0.9)
       : 0.72;
+    const initialPixelRatio = withAASupersample(basePixelRatio, softwareGL);
     renderer.setPixelRatio(initialPixelRatio);
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = !softwareGL && initialQuality !== 'low';
@@ -571,7 +582,7 @@ async function boot() {
 
     softwareRenderer = !!world.isSoftware;
     setupComposer(renderer, scene, camera, softwareRenderer ? 0 : (initialQuality === 'low' ? 2 : 4));
-    if (softwareRenderer) composer.setPixelRatio(1);
+    composer.setPixelRatio(renderer.getPixelRatio());
     setupParticles();
     setupRpmTicks();
     buildEventListStatic();
@@ -629,6 +640,7 @@ async function boot() {
 let composer = null;
 let bloomPass = null;
 let afterimagePass = null;
+let fxaaPass = null;
 let composerActive = false;
 function setupComposer(renderer, scn, camera, samples = 4) {
   const w = window.innerWidth, h = window.innerHeight;
@@ -649,6 +661,11 @@ function setupComposer(renderer, scn, camera, samples = 4) {
   afterimagePass.enabled = false;
   composer.addPass(afterimagePass);
   composer.addPass(new OutputPass());
+  // FXAA runs after tone mapping and sRGB conversion so edge detection sees
+  // display-referred colour. It complements the MSAA scene target and
+  // keeps edges clean on software rasterisers where MSAA is too expensive.
+  fxaaPass = new FXAAPass();
+  composer.addPass(fxaaPass);
 }
 
 // ---------------------------------------------------------------------------
@@ -2403,7 +2420,8 @@ function bindUI(renderer, camera) {
     const motionAllowed = settings.motion && !softwareRenderer;
     if (bloomPass) bloomPass.enabled = hdrAllowed;
     if (afterimagePass) afterimagePass.enabled = motionAllowed;
-    composerActive = !softwareRenderer && (hdrAllowed || motionAllowed);
+    if (fxaaPass) fxaaPass.enabled = true;
+    composerActive = !!composer;
     if (composer) composer.enabled = composerActive;
 
     if (rendererRef) {
@@ -2414,6 +2432,7 @@ function bindUI(renderer, camera) {
       if (q === 'high') pr = sw ? 0.56 : 1;
       if (q === 'medium') pr = sw ? 0.5 : Math.min(window.devicePixelRatio || 1, 0.9);
       if (q === 'low') pr = sw ? 0.42 : 0.72;
+      pr = withAASupersample(pr, sw);
 
       rendererRef.setPixelRatio(pr);
       rendererRef.setSize(window.innerWidth, window.innerHeight);
@@ -2831,16 +2850,19 @@ function frame(now) {
           perf.low = true;
           rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.44));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
+          if (composer) { composer.setPixelRatio(rendererRef.getPixelRatio()); composer.setSize(window.innerWidth, window.innerHeight); }
           rendererRef.shadowMap.enabled = false;
           if (world.sun) world.sun.castShadow = false;
         } else if (fps < 19 && !perf.lower) {
           perf.lower = true;
           rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.4));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
+          if (composer) { composer.setPixelRatio(rendererRef.getPixelRatio()); composer.setSize(window.innerWidth, window.innerHeight); }
         } else if (fps < 13 && !perf.lowest) {
           perf.lowest = true;
           rendererRef.setPixelRatio(Math.min(rendererRef.getPixelRatio(), 0.36));
           rendererRef.setSize(window.innerWidth, window.innerHeight);
+          if (composer) { composer.setPixelRatio(rendererRef.getPixelRatio()); composer.setSize(window.innerWidth, window.innerHeight); }
         }
       }
     } else if (perf.frames >= 100) {
