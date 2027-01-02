@@ -47,7 +47,7 @@ def accessor_values(gltf, binbuf, idx):
             out.extend(struct.unpack_from('<' + fmt * comps, binbuf, start + i * stride))
     return out, comps
 
-def simplify(src, dst, cell, use_uv):
+def simplify(src, dst, cell, use_uv, uv_materials=None, preserve_small=0):
     gltf, binbuf = read_glb(src)
     new_bin = bytearray()
     new_accessors = []
@@ -82,8 +82,28 @@ def simplify(src, dst, cell, use_uv):
             attrs = prim['attributes']
             pos, _ = accessor_values(gltf, binbuf, attrs['POSITION'])
             idx, _ = accessor_values(gltf, binbuf, prim['indices'])
+            # Tiny parts (lamps, mirrors, fans, radiators) collapse to nothing
+            # under clustering, so keep them exactly as authored.
+            if preserve_small and len(idx) // 3 <= preserve_small:
+                pattrs = {'POSITION': add_accessor(pos, 5126, 'VEC3', 3, True)}
+                if 'NORMAL' in attrs:
+                    nrm, _ = accessor_values(gltf, binbuf, attrs['NORMAL'])
+                    pattrs['NORMAL'] = add_accessor(nrm, 5126, 'VEC3', 3)
+                if 'TEXCOORD_0' in attrs:
+                    uvv, _ = accessor_values(gltf, binbuf, attrs['TEXCOORD_0'])
+                    pattrs['TEXCOORD_0'] = add_accessor(uvv, 5126, 'VEC2', 2)
+                ctype = 5123 if len(pos) // 3 <= 65535 else 5125
+                iattr = add_accessor(idx, ctype, 'SCALAR', 1)
+                new_prims.append({'attributes': pattrs, 'indices': iattr, 'material': prim.get('material', 0), 'mode': 4})
+                total_tris += len(idx) // 3
+                continue
             uv = None
-            if use_uv and 'TEXCOORD_0' in attrs:
+            want_uv = use_uv
+            if uv_materials is not None:
+                mi = prim.get('material')
+                mat_name = gltf.get('materials', [])[mi].get('name', '') if mi is not None else ''
+                want_uv = mat_name in uv_materials
+            if want_uv and 'TEXCOORD_0' in attrs:
                 uv, _ = accessor_values(gltf, binbuf, attrs['TEXCOORD_0'])
             vc = len(pos) // 3
             inv = 1.0 / cell
@@ -153,12 +173,123 @@ def simplify(src, dst, cell, use_uv):
             total_tris += len(tris) // 3
         new_meshes.append({'name': mesh.get('name', 'Mesh'), 'primitives': new_prims})
 
+    # Preserve embedded image bytes from the source GLB before replacing the
+    # bufferView table (models such as the Sportster GTS embed their livery).
+    for img in gltf.get('images', []):
+        if 'bufferView' in img:
+            bv = gltf['bufferViews'][img['bufferView']]
+            off = bv.get('byteOffset', 0)
+            img['bufferView'] = add_view(binbuf[off:off + bv['byteLength']])
+
     gltf['meshes'] = new_meshes
     gltf['accessors'] = new_accessors
     gltf['bufferViews'] = new_views
     gltf['buffers'] = [{'byteLength': len(new_bin)}]
     write_glb(dst, gltf, bytes(new_bin))
     print(f'{src} -> {dst}: {total_tris} tris, {len(new_bin)/1024:.0f} KB')
+
+def strip_extra_textures(path, keep_materials, solid_colors):
+    """Drop embedded textures the low-spec model does not need.
+
+    The software variant keeps only the livery map; every other textured
+    material falls back to a flat linear base colour so SwiftShader does not
+    upload and sample a dozen unused maps.
+    """
+    gltf, binbuf = read_glb(path)
+    for mat in gltf.get('materials', []):
+        name = mat.get('name', '')
+        pbr = mat.setdefault('pbrMetallicRoughness', {})
+        if name not in keep_materials:
+            for key in ('baseColorTexture', 'metallicRoughnessTexture'):
+                pbr.pop(key, None)
+            for key in ('normalTexture', 'occlusionTexture', 'emissiveTexture'):
+                mat.pop(key, None)
+            if name in solid_colors:
+                c = solid_colors[name]
+                pbr['baseColorFactor'] = [c[0], c[1], c[2], 1.0]
+
+    used = set()
+    def collect(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.lower().endswith('texture') and isinstance(v, dict) and 'index' in v:
+                    used.add(v['index'])
+                collect(v)
+        elif isinstance(obj, list):
+            for x in obj:
+                collect(x)
+    collect(gltf.get('materials', []))
+
+    old_textures = gltf.get('textures', [])
+    new_textures = []
+    tex_remap = {}
+    for old_idx in sorted(used):
+        tex_remap[old_idx] = len(new_textures)
+        new_textures.append(old_textures[old_idx].copy())
+    def remap_texture_refs(obj):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k.lower().endswith('texture') and isinstance(v, dict) and 'index' in v:
+                    v['index'] = tex_remap[v['index']]
+                else:
+                    remap_texture_refs(v)
+        elif isinstance(obj, list):
+            for x in obj:
+                remap_texture_refs(x)
+    remap_texture_refs(gltf.get('materials', []))
+    if new_textures:
+        gltf['textures'] = new_textures
+    else:
+        gltf.pop('textures', None)
+
+    old_images = gltf.get('images', [])
+    used_images = sorted({t['source'] for t in new_textures if 'source' in t})
+    keep_views = set()
+    for acc in gltf.get('accessors', []):
+        if 'bufferView' in acc:
+            keep_views.add(acc['bufferView'])
+    for src_idx in used_images:
+        bv_idx = old_images[src_idx].get('bufferView')
+        if bv_idx is not None:
+            keep_views.add(bv_idx)
+
+    new_views = []
+    new_bin = bytearray()
+    view_remap = {}
+    for old_idx in sorted(keep_views):
+        bv = gltf['bufferViews'][old_idx]
+        off = bv.get('byteOffset', 0)
+        raw = binbuf[off:off + bv['byteLength']]
+        while len(new_bin) % 4:
+            new_bin.append(0)
+        nbv = {k: v for k, v in bv.items() if k not in ('byteOffset', 'buffer')}
+        nbv['buffer'] = 0
+        nbv['byteOffset'] = len(new_bin)
+        new_bin.extend(raw)
+        view_remap[old_idx] = len(new_views)
+        new_views.append(nbv)
+    for acc in gltf.get('accessors', []):
+        if 'bufferView' in acc:
+            acc['bufferView'] = view_remap[acc['bufferView']]
+    new_images = []
+    image_remap = {}
+    for old_idx in sorted(used_images):
+        img = old_images[old_idx].copy()
+        if 'bufferView' in img:
+            img['bufferView'] = view_remap[img['bufferView']]
+        image_remap[old_idx] = len(new_images)
+        new_images.append(img)
+    for tex in new_textures:
+        if 'source' in tex:
+            tex['source'] = image_remap[tex['source']]
+    if new_images:
+        gltf['images'] = new_images
+    else:
+        gltf.pop('images', None)
+    gltf['bufferViews'] = new_views
+    gltf['buffers'] = [{'byteLength': len(new_bin)}]
+    write_glb(path, gltf, bytes(new_bin))
+    print(f'{path} stripped: {len(new_images)} image(s), {len(new_bin)/1024:.0f} KB')
 
 if __name__ == '__main__':
     base = sys.argv[1] if len(sys.argv) > 1 else '.'
@@ -167,3 +298,22 @@ if __name__ == '__main__':
     # livery UVs and animated wheel/steering nodes intact.
     simplify(f'{base}/public/models/vanguard.glb', f'{base}/public/models/vanguard-low.glb', 0.115, False)
     simplify(f'{base}/public/models/kestrel-r.glb', f'{base}/public/models/kestrel-r-low.glb', 0.13, True)
+    # Sportster GTS: keep the livery UVs while clustering wheels and
+    # mechanical parts without UV keys so its software variant stays in the
+    # same triangle budget as the other hero cars. Tiny lamp/mirror parts are
+    # preserved exactly, and only the livery map is embedded in the low GLB.
+    sportster_low = f'{base}/public/models/sportster-gts-low.glb'
+    simplify(f'{base}/public/models/sportster-gts.glb', sportster_low, 0.12, True,
+             uv_materials={'Paintjob'}, preserve_small=150)
+    strip_extra_textures(sportster_low, {'Paintjob'}, {
+        'Board': [0.035, 0.035, 0.038],
+        'BodyFrame': [0.12, 0.115, 0.11],
+        'Disc': [0.06, 0.062, 0.07],
+        'Klotz': [0.35, 0.008, 0.008],
+        'Engine': [0.075, 0.075, 0.075],
+        'Frame': [0.32, 0.012, 0.012],
+        'Radiator': [0.12, 0.12, 0.13],
+        'Underbody': [0.025, 0.026, 0.028],
+        'Tire': [0.02, 0.02, 0.022],
+        'Headlight': [0.85, 0.92, 1.0],
+    })

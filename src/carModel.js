@@ -19,12 +19,14 @@ const CAR_MODEL_FILES = {
   'nocturne-street': 'models/nocturne-street.glb',
   'kestrel-r': 'models/kestrel-r.glb',
   vanguard: 'models/vanguard.glb',
+  'sportster-gts': 'models/sportster-gts.glb',
 };
 // Pre-baked vertex-clustered variants keep the silhouette, livery, materials
 // and animated wheel/steering nodes while cutting hero-car triangles by ~4x.
 const LOW_CAR_MODEL_FILES = {
   'kestrel-r': 'models/kestrel-r-low.glb',
   vanguard: 'models/vanguard-low.glb',
+  'sportster-gts': 'models/sportster-gts-low.glb',
 };
 const KESTREL_TEXTURE_FILES = {
   body: 'models/kestrel/body.webp',
@@ -321,7 +323,9 @@ export function preloadCarModels() {
           ? await loadKestrelTemplate(loader, base)
           : key === 'vanguard'
             ? { kind: 'vanguard', scene: (await loader.loadAsync(`${base}${modelFile}`)).scene }
-            : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
+            : key === 'sportster-gts'
+              ? { kind: 'sportster', scene: (await loader.loadAsync(`${base}${modelFile}`)).scene }
+              : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
         carTemplates.set(key, template);
       } catch (err) {
         console.warn(`[Car model] Could not load ${key}, using fallback model.`, err);
@@ -633,9 +637,140 @@ function createVanguardCarModel(template, opts = {}) {
   };
 }
 
+// 2017 Sportster GTS: the converted Rayback Mohawk race coupe. It keeps the
+// baked red livery, detailed V8 bay, separate spinning wheels and lamp
+// clusters. The low-spec GLB embeds only the livery map and bakes the other
+// materials to flat colours so software rasterisers stay fast.
+function createSportsterCarModel(template, opts = {}) {
+  const root = template.scene.clone(true);
+  const baseMats = new Map();
+  template.scene.traverse((o) => {
+    if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
+  });
+  const ownedMats = new Set();
+  const { color = 0x9b1c24 } = opts;
+  const cheapCache = new Map();
+  const cheap = (mat) => {
+    let cm = cheapCache.get(mat);
+    if (!cm) {
+      cm = toCheapCarMaterial(mat);
+      if (cm !== mat) ownedMats.add(cm);
+      cheapCache.set(mat, cm);
+    }
+    return cm;
+  };
+  const ownOverride = (source, fallback) => {
+    const base = source ? source.clone() : fallback;
+    ownedMats.add(base);
+    if (!lowSpecCars) return base;
+    const cm = toCheapCarMaterial(base);
+    if (cm !== base) {
+      ownedMats.delete(base);
+      base.dispose();
+      ownedMats.add(cm);
+    }
+    return cm;
+  };
+
+  const paint = ownOverride(baseMats.get('Paintjob'), new THREE.MeshPhysicalMaterial({
+    color, metalness: 0.3, roughness: 0.28, clearcoat: 0.75, clearcoatRoughness: 0.12,
+  }));
+  paint.name = 'Paint';
+  if (paint.map) {
+    // The livery map already carries the red paint and stripes; keep it
+    // untinted so the white graphics stay crisp.
+    paint.color.setRGB(1, 1, 1);
+    if (lowSpecCars) {
+      paint.emissiveMap = paint.map;
+      paint.emissive = new THREE.Color(0xffffff);
+      paint.emissiveIntensity = 0.3;
+      paint.needsUpdate = true;
+    }
+  } else {
+    paint.color.set(color);
+  }
+
+  const headMat = ownOverride(baseMats.get('Headlight'), new THREE.MeshStandardMaterial({
+    color: 0xe8f2ff, emissive: 0xd6e8ff, roughness: 0.2,
+  }));
+  headMat.name = 'Headlight';
+  headMat.emissiveIntensity = 5.2;
+
+  const tailMat = ownOverride(baseMats.get('Taillight'), new THREE.MeshStandardMaterial({
+    color: 0x5c0606, emissive: 0xff1a12, roughness: 0.18,
+  }));
+  tailMat.name = 'Taillight';
+  tailMat.depthWrite = false;
+  tailMat.emissiveIntensity = 2.8;
+
+  const glass = ownOverride(baseMats.get('Glass'), new THREE.MeshPhysicalMaterial({
+    color: 0x0a1822, transparent: true, opacity: 0.5, roughness: 0.05,
+  }));
+  glass.name = 'Glass';
+  glass.depthWrite = false;
+  glass.needsUpdate = true;
+
+  // Stand-ins for the legacy DRL / reverse / indicator update paths.
+  const drlMat = new THREE.MeshStandardMaterial({ name: 'DRL', color: 0x000000, roughness: 0.45 });
+  const reverseMat = new THREE.MeshStandardMaterial({ name: 'Reverse', color: 0x000000, roughness: 0.45 });
+  const amberMat = new THREE.MeshStandardMaterial({ name: 'Indicator', color: 0x000000, roughness: 0.45 });
+  ownedMats.add(drlMat);
+  ownedMats.add(reverseMat);
+  ownedMats.add(amberMat);
+
+  const overrides = new Map([
+    ['Paintjob', paint],
+    ['Headlight', headMat],
+    ['Taillight', tailMat],
+    ['Glass', glass],
+  ]);
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mat = o.material;
+    const name = mat?.name || '';
+    if (overrides.has(name)) o.material = overrides.get(name);
+    else if (lowSpecCars && mat) o.material = cheap(mat);
+    const finalName = o.material?.name || name;
+    const noShadow = finalName === 'Glass' || finalName === 'Headlight' || finalName === 'Taillight';
+    o.castShadow = !noShadow;
+    o.receiveShadow = false;
+    if (finalName === 'Glass' || finalName === 'Taillight') o.renderOrder = 2;
+    o.userData.castShadow = o.castShadow;
+  });
+
+  const body = root.getObjectByName('Body') || root;
+  const wheels = [];
+  const wheelDefs = [
+    ['FL', true, -1], ['FR', true, 1], ['RL', false, -1], ['RR', false, 1],
+  ];
+  for (const [name, front, outer] of wheelDefs) {
+    const pivot = root.getObjectByName(`Wheel${name}`);
+    const spin = root.getObjectByName(`Wheel${name}_Spin`);
+    if (pivot && spin) wheels.push({ pivot, spin, outer, front });
+  }
+
+  return {
+    root, body, wheels,
+    mats: {
+      paint, tailMat, reverseMat, headMat, drlMat, glass,
+      accentMat: paint, amberMat,
+    },
+    dims: { length: 4.66, width: 2.29, height: 1.39 },
+    camProfile: {
+      hood: { z: 0.88, y: 0.86 },
+      interior: { x: -0.38, z: -0.12, y: 0.9 },
+      cinematic: { dist: 7.5, height: 1.26, lookY: 0.52 },
+    },
+    dispose() {
+      for (const m of ownedMats) m.dispose();
+    },
+  };
+}
+
 function createLoadedCarModel(template, opts = {}) {
   if (template.kind === 'kestrel') return createKestrelCarModel(template, opts);
   if (template.kind === 'vanguard') return createVanguardCarModel(template, opts);
+  if (template.kind === 'sportster') return createSportsterCarModel(template, opts);
   const { color = 0x1747c8 } = opts;
   const root = template.scene.clone(true);
 

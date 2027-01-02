@@ -36,6 +36,16 @@ const VEHICLES = CAR_MODELS.vehicles;
 const DEFAULT_VEHICLE_ID = CAR_MODELS.player.model || 'kestrel-r';
 const PROFILE_KEY = 'horizons-profile-v1';
 const eventVehicleId = (ev) => ev.vehicle || ((ev.type === 'timeattack' || ev.type === 'hillclimb') ? 'kestrel-r' : 'vanguard');
+const eventEligibleIds = (ev) => {
+  const ids = Array.isArray(ev.vehicles) && ev.vehicles.length ? ev.vehicles : [eventVehicleId(ev)];
+  const valid = ids.filter((id) => !!VEHICLES[id]);
+  return valid.length ? valid : [eventVehicleId(ev)];
+};
+const eventOwnedVehicleId = (ev, preferredId = null) => {
+  const eligible = eventEligibleIds(ev);
+  if (preferredId && eligible.includes(preferredId) && ownedVehicles.has(preferredId)) return preferredId;
+  return eligible.find((id) => ownedVehicles.has(id)) || null;
+};
 
 const EVENT_ICONS = {
   circuit: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 4a8 8 0 1 0 8 8h-3a5 5 0 1 1-5-5V4Z" fill="currentColor"/></svg>',
@@ -264,9 +274,13 @@ function selectVehicle(id, opts = {}) {
     return false;
   }
   if (race && race.phase !== 'finished') {
-    const reqId = eventVehicleId(race.ev);
+    const reqId = race.vehicleId || eventVehicleId(race.ev);
     if (id !== reqId) {
-      toast('Vehicle locked for this event', `${race.ev.name} runs the ${VEHICLES[reqId].name}`, '#ff8b4a', 2600);
+      const eligible = eventEligibleIds(race.ev);
+      const detail = eligible.length > 1
+        ? `${race.ev.name} is running the ${VEHICLES[reqId].name}`
+        : `${race.ev.name} runs the ${VEHICLES[reqId].name}`;
+      toast('Vehicle locked for this event', detail, '#ff8b4a', 2600);
       return false;
     }
   }
@@ -382,7 +396,7 @@ function renderEventList() {
     const id = el.dataset.id;
     const ev = EVENTS.find((e) => e.id === id);
     el.classList.toggle('selected', id === mapState.selected);
-    el.classList.toggle('locked', !!ev && !ownedVehicles.has(eventVehicleId(ev)));
+    el.classList.toggle('locked', !!ev && !eventOwnedVehicleId(ev));
   }
 }
 
@@ -1054,11 +1068,19 @@ function startEvent(id) {
   const ev = EVENTS.find((e) => e.id === id);
   if (!ev) return false;
   const ed = game.eventData[ev.id];
-  const reqId = eventVehicleId(ev);
-  if (!ownedVehicles.has(reqId)) {
-    const cfg = VEHICLES[reqId] || VEHICLES[DEFAULT_VEHICLE_ID];
+  const eligible = eventEligibleIds(ev);
+  const chosenId = eventOwnedVehicleId(ev, player.vehicleId);
+  if (!chosenId) {
+    const eligibleCars = eligible.map((id) => VEHICLES[id]).filter(Boolean);
+    const cheapest = eligibleCars.reduce((a, b) => ((b.price || 0) < (a.price || 0) ? b : a));
     unlockAudio();
-    toast(`${cfg.name} required`, `${fmtInt(cfg.price)} CR · purchase it in the garage to enter`, '#ff8b4a', 3200);
+    const title = eligibleCars.length > 1
+      ? `${eligibleCars.map((c) => c.shortName || c.name).join(' or ')} required`
+      : `${cheapest.name} required`;
+    const sub = eligibleCars.length > 1
+      ? `${fmtInt(cheapest.price)} CR · buy an eligible car in the garage to enter`
+      : `${fmtInt(cheapest.price)} CR · purchase it in the garage to enter`;
+    toast(title, sub, '#ff8b4a', 3200);
     openGarage();
     return false;
   }
@@ -1067,7 +1089,7 @@ function startEvent(id) {
   if (race) { removeRivals(); }
   leaveResults(true);
   race = null;
-  if (player.vehicleId !== reqId) applyPlayerVehicle(reqId, { persist: true });
+  if (player.vehicleId !== chosenId) applyPlayerVehicle(chosenId, { persist: true });
   unlockAudio();
   audio.click();
 
@@ -1084,7 +1106,7 @@ function startEvent(id) {
   closeMap(false, true);
 
   race = {
-    ev, ed, phase: 'countdown', countdownT: 3.0, countdownLast: null, goT: 0,
+    ev, ed, vehicleId: chosenId, phase: 'countdown', countdownT: 3.0, countdownLast: null, goT: 0,
     raceTime: 0, playerDist: 0, lastCum: ed.startCum, lapsDone: 0, bestLap: null, lapStart: 0,
     topSpeed: 0, rivals: null, playerRank: null, playerFinishTime: null,
     finishDelay: 0, resultsShown: false,
@@ -1874,9 +1896,16 @@ function renderEventDetail() {
   const ev = EVENTS.find((e) => e.id === mapState.selected) || EVENTS[0];
   const ed = game.eventData[ev.id];
   const distKm = (ed.totalLen / 1000).toFixed(1);
-  const reqId = eventVehicleId(ev);
-  const reqCar = VEHICLES[reqId] || VEHICLES[DEFAULT_VEHICLE_ID];
-  const reqOwned = ownedVehicles.has(reqId);
+  const eligible = eventEligibleIds(ev);
+  const eligibleCars = eligible.map((id) => VEHICLES[id]).filter(Boolean);
+  const ownedEligible = eligible.filter((id) => ownedVehicles.has(id));
+  const reqOwned = ownedEligible.length > 0;
+  const cheapest = eligibleCars.reduce((a, b) => ((b.price || 0) < (a.price || 0) ? b : a));
+  const vehicleLabel = eligibleCars.length > 1 ? 'ELIGIBLE VEHICLES' : 'REQUIRED VEHICLE';
+  const vehicleNames = eligibleCars.map((c) => c.name).join(' / ');
+  const ownershipLabel = reqOwned
+    ? (ownedEligible.length > 1 ? `${ownedEligible.length} OWNED` : 'OWNED')
+    : (eligibleCars.length > 1 ? `FROM ${fmtInt(cheapest.price)} CR · LOCKED` : `${fmtInt(cheapest.price)} CR · LOCKED`);
   dom.eventDetail.style.setProperty('--accent', ev.accent);
   dom.eventDetail.innerHTML = `
     <div class="ed-top">
@@ -1890,8 +1919,8 @@ function renderEventDetail() {
       <div><small>REWARD</small><b>${fmtInt(ev.reward)} CR</b></div>
     </div>
     <div class="ed-vehicle${reqOwned ? '' : ' locked'}">
-      <span><small>REQUIRED VEHICLE</small><b>${reqCar.name}</b></span>
-      <i>${reqOwned ? 'OWNED' : `${fmtInt(reqCar.price)} CR · LOCKED`}</i>
+      <span><small>${vehicleLabel}</small><b>${vehicleNames}</b></span>
+      <i>${ownershipLabel}</i>
     </div>
     ${ev.targets ? `<div class="ed-targets-head">MEDAL TARGETS</div><div class="ed-targets">${eventTargetsLabel(ev)}</div>` : `<div class="ed-targets-head">GRID</div><div class="ed-grid-note">${ev.rivals} rivals · ${isLoopEvent(ev) ? ev.laps + ' laps' : 'point to point'} · finish on the podium for the full reward</div>`}
     <div class="ed-route-name"><i></i>${ed.route.name}</div>
