@@ -2326,7 +2326,7 @@ const dummyVel=new THREE.Vector3(),dummyAng=new THREE.Vector3();
 function resetDummyRig(){if(!dummyTorso)return;dummyTorso.rotation.set(0,0,0);dummyHead.rotation.set(0,0,0);for(const a of dummyArms)a.rotation.set(0,0,0);for(const f of dummyFores)f.rotation.set(0,0,0);for(const l of dummyLegs)l.rotation.set(0,0,0)}
 function deployAirbags(sevKmh){
  if(airbagsFired||sevKmh<24)return false;
- airbagsFired=true;airbagTimer=0;airbagDeployCount++;
+ airbagsFired=true;airbagTimer=0;airbagDeployCount++;playAirbagSound();
  for(const g of airbagBags){g.visible=true;g.scale.setScalar(.001)}
  return true;
 }
@@ -2477,17 +2477,35 @@ function setUpgrade(q,lv){if(!UPGRADE_KEYS.includes(q))return;const t=activeTuni
 function refreshCustomizationUI(){updatePaintUI();updateUpgradeUI()}
 
 // ---- Node/beam soft-body damage cage (BeamNG-style lattice) ----
-// The rigid chassis handles gross driving; a 5x9x3 spring lattice (135 nodes, 814 beams) handles local crush,
-// elastic shockwaves, buckled panels and permanent set. Geometry vertices sample the lattice trilinearly, and
-// normals follow the local deformation gradient so crumples catch light correctly.
+// The rigid chassis handles gross driving; a 7x5x13 spring lattice (455 nodes, 4173 beams) handles local crush,
+// elastic shockwaves, buckled panels and permanent set. Nodes carry material properties (stiff rockers/pillars,
+// softer roof/end panels, light outer skin), beams have compression buckling, tension stiffening and progressive
+// spot-weld/plastic-hinge softening, and yielding work-hardens previously folded regions. Geometry vertices sample
+// the lattice trilinearly, and normals follow the local deformation gradient so crumples catch light correctly.
 const SB_X0=-2.25,SB_X1=2.25,SB_Y0=.2,SB_Y1=2.6,SB_Z0=-4.8,SB_Z1=4.8;
 const SB_NX=6,SB_NY=4,SB_NZ=12,SB_N=(SB_NX+1)*(SB_NY+1)*(SB_NZ+1);
 const SB_DX=(SB_X1-SB_X0)/SB_NX,SB_DY=(SB_Y1-SB_Y0)/SB_NY,SB_DZ=(SB_Z1-SB_Z0)/SB_NZ;
 const SB_SZ=SB_NX+1,SB_SY=(SB_NX+1)*(SB_NZ+1);
 const SB_YIELD=.05,SB_ELASTIC_MAX=1.05,SB_PLASTIC_MAX=6.2;
 const sbRest=new Float32Array(SB_N*3),sbPlastic=new Float32Array(SB_N*3),sbElastic=new Float32Array(SB_N*3),sbVel=new Float32Array(SB_N*3),sbForce=new Float32Array(SB_N*3);
+const sbNodeK=new Float32Array(SB_N),sbNodeD=new Float32Array(SB_N),sbNodeInvM=new Float32Array(SB_N);
 const SB_IDX=(ix,iy,iz)=>ix+SB_SZ*(iz+(SB_NZ+1)*iy);
-for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){const o=SB_IDX(ix,iy,iz)*3;sbRest[o]=SB_X0+ix*SB_DX;sbRest[o+1]=SB_Y0+iy*SB_DY;sbRest[o+2]=SB_Z0+iz*SB_DZ}
+for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){
+ const n=SB_IDX(ix,iy,iz),o=n*3,x=SB_X0+ix*SB_DX,y=SB_Y0+iy*SB_DY,z=SB_Z0+iz*SB_DZ;
+ sbRest[o]=x;sbRest[o+1]=y;sbRest[o+2]=z;
+ // Structural layout: rockers, floor tunnel, roof rails and the passenger cell carry load; outer door skins,
+ // roof panel and front/rear crush zones are lighter and absorb more energy per kilogram.
+ const ax=Math.min(1,Math.abs(x)/2.25),floor=Math.max(0,Math.min(1,(.82-y)/.56));
+ const roof=Math.max(0,Math.min(1,(y-1.98)/.55)),roofRail=roof*Math.max(0,Math.min(1,(ax-.48)/.32));
+ const sill=floor*Math.max(0,Math.min(1,(ax-.66)/.25)),tunnel=floor*Math.max(0,Math.min(1,(.38-ax)/.28));
+ const endZone=Math.max(0,Math.min(1,(Math.abs(z)/4.8-.58)/.3));
+ const sideSkin=Math.max(0,Math.min(1,(ax-.68)/.25))*(1-floor)*(1-roof);
+ const cabin=Math.exp(-Math.pow(z/1.65,4));
+ let k=1+.14*floor+.18*sill+.10*tunnel+.22*roofRail+.08*cabin-.14*endZone-.09*sideSkin*(1-cabin*.35)-.10*roof*(1-roofRail);
+ let d=1+.25*endZone+.15*(1-floor)+.28*roof*(1-roofRail)-.12*sill-.10*roofRail;
+ let im=1-.14*sill-.08*roofRail-.06*tunnel+.06*roof*(1-roofRail)+.04*endZone;
+ sbNodeK[n]=Math.max(.72,Math.min(1.38,k));sbNodeD[n]=Math.max(.78,Math.min(1.42,d));sbNodeInvM[n]=Math.max(.8,Math.min(1.14,im));
+}
 const sbBeams=[];
 (function(){
  const add=(i,j,k=1)=>{const a=i*3,b=j*3,dx=sbRest[b]-sbRest[a],dy=sbRest[b+1]-sbRest[a+1],dz=sbRest[b+2]-sbRest[a+2],l=Math.hypot(dx,dy,dz)||1;sbBeams.push([i,j,dx/l,dy/l,dz/l,k])};
@@ -2500,7 +2518,16 @@ const sbBeams=[];
   if(ix<SB_NX&&iy<SB_NY){add(i,SB_IDX(ix+1,iy+1,iz),.45);add(SB_IDX(ix+1,iy,iz),SB_IDX(ix,iy+1,iz),.45)}
   if(iz<SB_NZ&&iy<SB_NY){add(i,SB_IDX(ix,iy+1,iz+1),.45);add(SB_IDX(ix,iy,iz+1),SB_IDX(ix,iy+1,iz),.45)}
  }
+ // Second-neighbour beams provide bending stiffness and buckling modes so panels fold in ridges rather than hinges.
+ for(let iy=0;iy<=SB_NY;iy++)for(let iz=0;iz<=SB_NZ;iz++)for(let ix=0;ix<=SB_NX;ix++){
+  const i=SB_IDX(ix,iy,iz);
+  if(ix<SB_NX-1)add(i,SB_IDX(ix+2,iy,iz),.13);
+  if(iy<SB_NY-1)add(i,SB_IDX(ix,iy+2,iz),.15);
+  if(iz<SB_NZ-1)add(i,SB_IDX(ix,iy,iz+2),.15);
+ }
 })();
+const sbBeamDamage=new Float32Array(sbBeams.length);
+let sbPlasticWork=0,sbYieldEvents=0,sbStrainPeak=0,sbBrokenBeams=0;
 let deformTarget=null,dentFollow=0,dentTimer=0,sbVisPitch=0,sbVisRoll=0,sbVisY=0,dentMaxDisp=0,dentMoved=0,sbAwake=false,sbQuiet=0,sbSeed=1;
 const sbHash=(n,s)=>{const x=Math.sin((n+1)*127.1+s*311.7)*43758.5453;return x-Math.floor(x)};
 const sbDisp=new Float32Array(SB_N*3);
@@ -2629,7 +2656,7 @@ function softSampleDisp(x,y,z,out){
  return true;
 }
 function resetSoftBodyState(){
- sbPlastic.fill(0);sbElastic.fill(0);sbVel.fill(0);sbForce.fill(0);sbVisPitch=0;sbVisRoll=0;sbVisY=0;dentFollow=0;dentTimer=0;dentMaxDisp=0;dentMoved=0;sbAwake=false;sbQuiet=0;resetCrushState();
+ sbPlastic.fill(0);sbElastic.fill(0);sbVel.fill(0);sbForce.fill(0);sbBeamDamage.fill(0);sbPlasticWork=0;sbYieldEvents=0;sbStrainPeak=0;sbBrokenBeams=0;sbVisPitch=0;sbVisRoll=0;sbVisY=0;dentFollow=0;dentTimer=0;dentMaxDisp=0;dentMoved=0;sbAwake=false;sbQuiet=0;resetCrushState();
  if(deformTarget)for(const d of deformTarget){
   if(d.follow){d.mesh.position.copy(d.home);continue}
   d.pos.array.set(d.orig);d.pos.needsUpdate=true;if(d.norAttr&&d.origNor){d.norAttr.array.set(d.origNor);d.norAttr.needsUpdate=true}
@@ -2858,18 +2885,53 @@ function softLandingImpact(landSpeed,nose,roof){
 }
 function stepSoftBody(dt){
  if(!sbAwake)return;
- const sub=dt>.011?2:1,h=dt/sub,E=sbElastic,V=sbVel,F=sbForce,P=sbPlastic;
+ const sub=Math.max(1,Math.min(4,Math.ceil(dt/.0065))),h=dt/sub,E=sbElastic,V=sbVel,F=sbForce,P=sbPlastic,NK=sbNodeK,ND=sbNodeD,NIM=sbNodeInvM,DMG=sbBeamDamage;
+ let yieldThisStep=0,brokenNow=0;
  for(let s=0;s<sub;s++){
   F.fill(0);
-  for(let n=0;n<SB_N;n++){const o=n*3;F[o]+=-85*E[o]-5.5*V[o];F[o+1]+=-85*E[o+1]-5.5*V[o+1];F[o+2]+=-85*E[o+2]-5.5*V[o+2]}
-  for(const bm of sbBeams){const i=bm[0]*3,j=bm[1]*3,dx=bm[2],dy=bm[3],dz=bm[4],w=bm[5];const rel=(E[j]-E[i])*dx+(E[j+1]-E[i+1])*dy+(E[j+2]-E[i+2])*dz,relv=(V[j]-V[i])*dx+(V[j+1]-V[i+1])*dy+(V[j+2]-V[i+2])*dz,f=(95*rel+8*relv)*w;F[i]+=f*dx;F[i+1]+=f*dy;F[i+2]+=f*dz;F[j]-=f*dx;F[j+1]-=f*dy;F[j+2]-=f*dz}
   for(let n=0;n<SB_N;n++){
-   const o=n*3;V[o]+=F[o]*h;V[o+1]+=F[o+1]*h;V[o+2]+=F[o+2]*h;E[o]+=V[o]*h;E[o+1]+=V[o+1]*h;E[o+2]+=V[o+2]*h;
+   const o=n*3,im=NIM[n],ka=85*NK[n],da=5.5*ND[n];
+   // Work-hardened material carries load elastically before yielding again, keeping multi-impact crush progressive.
+   const res=Math.hypot(P[o],P[o+1],P[o+2]),hard=1+.42*Math.min(1.4,res);
+   F[o]+=(-ka*hard*E[o]-da*V[o])*im;F[o+1]+=(-ka*hard*E[o+1]-da*V[o+1])*im;F[o+2]+=(-ka*hard*E[o+2]-da*V[o+2])*im;
+  }
+  for(let bi=0;bi<sbBeams.length;bi++){
+   const bm=sbBeams[bi],ni=bm[0],nj=bm[1],i=ni*3,j=nj*3,dx=bm[2],dy=bm[3],dz=bm[4],w=bm[5];
+   const rel=(E[j]-E[i])*dx+(E[j+1]-E[i+1])*dy+(E[j+2]-E[i+2])*dz;
+   const relv=(V[j]-V[i])*dx+(V[j+1]-V[i+1])*dy+(V[j+2]-V[i+2])*dz;
+   // Progressive spot-weld / plastic-hinge failure: a large permanent offset across a beam tears/softens that link.
+   const pRel=(P[j]-P[i])*dx+(P[j+1]-P[i+1])*dy+(P[j+2]-P[i+2])*dz,ap=Math.abs(pRel);
+   let dmg=DMG[bi];
+   if(ap>.18){const nd=Math.min(1,(ap-.18)/.45);if(nd>dmg){dmg=nd;DMG[bi]=nd}}
+   // Sheet-metal beams buckle in compression (post-buckling drop-off) and strain-stiffen in tension.
+   let nl=1;
+   if(rel<0){const c=-rel;if(c>.022)nl=.16+.84*Math.exp(-(c-.022)*20)}
+   else nl=1+Math.min(.9,rel*1.8);
+   const baseK=95*w*(.5*(NK[ni]+NK[nj]));
+   const k=baseK*nl/(1+2.1*dmg),dmp=8*w*(.5*(ND[ni]+ND[nj]))*(1+.5*dmg);
+   const f=k*rel+dmp*relv,imi=NIM[ni],imj=NIM[nj];
+   F[i]+=f*dx*imi;F[i+1]+=f*dy*imi;F[i+2]+=f*dz*imi;
+   F[j]-=f*dx*imj;F[j+1]-=f*dy*imj;F[j+2]-=f*dz*imj;
+  }
+  for(let n=0;n<SB_N;n++){
+   const o=n*3;
+   V[o]+=F[o]*h;V[o+1]+=F[o+1]*h;V[o+2]+=F[o+2]*h;
+   E[o]+=V[o]*h;E[o+1]+=V[o+1]*h;E[o+2]+=V[o+2]*h;
+   if(!Number.isFinite(E[o]+E[o+1]+E[o+2]+V[o]+V[o+1]+V[o+2])){E[o]=E[o+1]=E[o+2]=0;V[o]=V[o+1]=V[o+2]=0}
    const len=Math.hypot(E[o],E[o+1],E[o+2]);
-   if(len>SB_YIELD){const move=Math.min(len-SB_YIELD,4.8*h);P[o]+=E[o]/len*move;P[o+1]+=E[o+1]/len*move;P[o+2]+=E[o+2]/len*move;E[o]-=E[o]/len*move;E[o+1]-=E[o+1]/len*move;E[o+2]-=E[o+2]/len*move}
+   if(len>1e-9){
+    const pl0=Math.hypot(P[o],P[o+1],P[o+2]),yld=SB_YIELD*(1+.45*Math.min(1.5,pl0));
+    if(len>yld){
+     const move=Math.min(len-yld,4.8*h),ux=E[o]/len,uy=E[o+1]/len,uz=E[o+2]/len;
+     P[o]+=ux*move;P[o+1]+=uy*move;P[o+2]+=uz*move;
+     E[o]-=ux*move;E[o+1]-=uy*move;E[o+2]-=uz*move;
+     sbPlasticWork+=move*NK[n];yieldThisStep++;
+    }
+   }
    const pl=Math.hypot(P[o],P[o+1],P[o+2]);if(pl>SB_PLASTIC_MAX){const sc=SB_PLASTIC_MAX/pl;P[o]*=sc;P[o+1]*=sc;P[o+2]*=sc}
    const el=Math.hypot(E[o],E[o+1],E[o+2]);if(el>SB_ELASTIC_MAX){const sc=SB_ELASTIC_MAX/el;E[o]*=sc;E[o+1]*=sc;E[o+2]*=sc}
   }
+  if(s===sub-1){let br=0;for(let bi=0;bi<sbBeams.length;bi++)if(DMG[bi]>.55)br++;brokenNow=br}
  }
  let fz=0,nf=0,rz=0,nr=0,lx=0,nl=0,rx=0,nr2=0,ey=0,maxE=0,maxV=0;
  for(let n=0;n<SB_N;n++){
@@ -2878,6 +2940,7 @@ function stepSoftBody(dt){
   if(sbRest[o]<0){lx+=E[o];nl++}else{rx+=E[o];nr2++}
   const el=Math.hypot(E[o],E[o+1],E[o+2]);if(el>maxE)maxE=el;const vl=Math.hypot(V[o],V[o+1],V[o+2]);if(vl>maxV)maxV=vl;
  }
+ sbYieldEvents=yieldThisStep;sbBrokenBeams=brokenNow;sbStrainPeak=maxE;
  const K=.04;sbVisPitch=Math.max(-.09,Math.min(.09,(rz/nr-fz/nf)*K));sbVisRoll=Math.max(-.085,Math.min(.085,((lx/nl)-(rx/nr2))*-K*.9));sbVisY=Math.max(-.07,Math.min(.07,ey/SB_N*.28));
  updateDeformedExtents();
  if(maxE<.0015&&maxV<.018){sbQuiet+=dt;if(sbQuiet>.65){E.fill(0);V.fill(0);sbAwake=false}}else sbQuiet=0;
@@ -3699,7 +3762,7 @@ let wallCool=0;
 function reset(){
  Object.assign(car,{x:0,z:30,y:0,a:0,vx:0,vz:0,vy:0,steer:0,yawVel:0,roll:0,pitch:0,grounded:true,onRamp:false,damaged:false});
  wheelTravel=0;damage=0;impact=0;shake=0;crashTime=0;wallCool=0;
- resetSoftBodyState();resetWheelSystem();resetOccupants();resetEngineSystem();resetTraffic();resetVehicleDynamics();
+ resetSoftBodyState();resetWheelSystem();resetOccupants();resetEngineSystem();resetTraffic();resetVehicleDynamics();resetCarAudioState();
  if(engineRpm!==undefined)engineRpm=950;
  obstacles.forEach(o=>{o.hit=0;o.cool=0;o.deform=0;o.group.position.set(o.x,0,o.z);o.group.rotation.set(0,0,0);o.box.scale.set(1,1,1)});
  for(const m of debris)world.remove(m);debris.length=0;
@@ -3776,6 +3839,9 @@ function collide(nx,nz,ox,oz,o,cooldown=0,relVn=null,contact=null){
  glassImpact(sevKmh,lnx,lnz);
  deployAirbags(softSevKmh);
  dummyCrash(sevKmh,preVx,preVz,nx,nz,lnx,lnz);
+ const impactMat=o&&o.type?'car':(o?'wall':'barrier');
+ playImpactSound(softSevKmh,vTang*SPEED_KMH,impactMat);
+ if(vTang>1.2&&softSevKmh>8){carAudioState.scrape=Math.max(carAudioState.scrape,Math.min(1,.35+vTang*.12+softSevKmh/140));audioEventCounts.scrape++}
  maybeDetachWheel(nx,nz,vImpact,vTang,lat,o);
  if(o&&o.box&&kmh>14){const d=Math.min(.8,o.deform+Math.max(.025,sev*.018));o.deform=d;o.hit=1;const ax=Math.abs(nx)>Math.abs(nz)?'x':'z';o.box.scale[ax]=Math.max(.48,1-d*.6);o.box.scale.y=Math.max(.82,1-d*.15);o.group.position.set(o.x-nx*d*1.4,0,o.z-nz*d*1.4);o.group.rotation.z=(Math.random()-.5)*d*.14;o.group.rotation.x=(Math.random()-.5)*d*.08}
 }
@@ -4153,42 +4219,101 @@ function renderHud(){
  const sn=Math.min(1,sp/(vp.topSpeed*SPEED_KMH)),fx=sn>.3?Math.min(.9,Math.pow((sn-.3)/.7,1.5)*.9):0;if(Math.abs(fx-speedFxLast)>.008){speedFxLast=fx;if(speedFxEl)speedFxEl.style.opacity=fx.toFixed(2)}
 }
 
-// Synthesised engine audio (Web Audio, unlocked on first user gesture): cross-plane V10 for the R8, unequal-length boxer four burble for the GT86
-let audioCtx=null,audioMaster=null,engineNodes=null,engineRpm=950,audioOn=true,lastGear=0,shiftCut=0,audioMisfire=0,audioMisfireNext=0;
+// Synthesised engine + car audio (Web Audio, unlocked on first user gesture). Each vehicle has its own pulse
+// character (V10 wail, cross-plane V8 throb, unequal-header boxer burble, turbo four), load-sensitive timbre,
+// half-order lope/tremolo, gearbox whine and turbo spool. Continuous tyre-squeal, road/gravel and wind layers plus
+// collision, suspension, overrun, shift, blow-off and airbag events share the master bus and compressor.
+let audioCtx=null,audioMaster=null,engineNodes=null,carNodes=null,engineRpm=950,audioOn=true,lastGear=0,shiftCut=0,audioMisfire=0,audioMisfireNext=0;
+let sharedNoiseBuf=null,lastCrashSoundAt=-10,lastClunkSoundAt=-10;
+const carAudioState={skid:0,boost:0,popTimer:.4,popCooldown:0,blowCooldown:0,bottomCooldown:0,scrape:0};
+const audioEventCounts={impact:0,scrape:0,pop:0,shift:0,blowoff:0,thud:0,airbag:0,starter:0};
+function getSharedNoise(){
+ if(!audioCtx)return null;
+ if(sharedNoiseBuf)return sharedNoiseBuf;
+ const len=Math.floor(audioCtx.sampleRate*2),buf=audioCtx.createBuffer(1,len,audioCtx.sampleRate),d=buf.getChannelData(0);
+ for(let i=0;i<len;i++)d[i]=Math.random()*2-1;
+ sharedNoiseBuf=buf;return buf;
+}
+function makeLoopNoise(){const s=audioCtx.createBufferSource();s.buffer=getSharedNoise();s.loop=true;return s}
+function audioLive(){return !!(audioOn&&audioCtx&&audioCtx.state==='running'&&audioMaster)}
+function resetCarAudioState(){
+ Object.assign(carAudioState,{skid:0,boost:0,popTimer:.4,popCooldown:0,blowCooldown:0,bottomCooldown:0,scrape:0});
+ for(const k in audioEventCounts)audioEventCounts[k]=0;
+ lastGear=0;shiftCut=0;audioMisfire=0;audioMisfireNext=0;
+ if(carNodes&&audioCtx&&audioCtx.state==='running'){const t=audioCtx.currentTime;for(const k of ['skidGain','roadGain','gravelGain','windGain','scrapeGain'])if(carNodes[k])carNodes[k].gain.setTargetAtTime(0,t,.04);if(engineNodes){engineNodes.turboGain.gain.setTargetAtTime(0,t,.05);engineNodes.whineGain.gain.setTargetAtTime(0,t,.05)}}
+}
 function unlockAudio(){
  if(!audioOn)return;
  if(audioCtx){if(audioCtx.state==='suspended')audioCtx.resume();return}
  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
  try{audioCtx=new AC()}catch(e){return}
+ sharedNoiseBuf=null;
  audioMaster=audioCtx.createGain();audioMaster.gain.value=0;
- const comp=audioCtx.createDynamicsCompressor();comp.threshold.value=-18;comp.knee.value=18;comp.ratio.value=5;comp.attack.value=.004;comp.release.value=.12;
+ const comp=audioCtx.createDynamicsCompressor();comp.threshold.value=-17;comp.knee.value=18;comp.ratio.value=4.5;comp.attack.value=.004;comp.release.value=.13;
  audioMaster.connect(comp);comp.connect(audioCtx.destination);
- // Exhaust pulse train: firing frequency (V10 = 5 pulses per crank rev), half-order rumble, harmonic howl and sub
- const osc1=audioCtx.createOscillator();osc1.type='sawtooth';
- const osc2=audioCtx.createOscillator();osc2.type='square';
- const osc3=audioCtx.createOscillator();osc3.type='sawtooth';
- const osc4=audioCtx.createOscillator();osc4.type='triangle';
- const g1=audioCtx.createGain();g1.gain.value=.5;
- const g2=audioCtx.createGain();g2.gain.value=.32;
- const g3=audioCtx.createGain();g3.gain.value=.18;
- const g4=audioCtx.createGain();g4.gain.value=.34;
- const pre=audioCtx.createGain();pre.gain.value=.9;
- const shaper=audioCtx.createWaveShaper();const curve=new Float32Array(1024);for(let i=0;i<1024;i++){const x=i/1023*2-1;curve[i]=Math.tanh(x*2.6)*.78}shaper.curve=curve;shaper.oversample='2x';
- const lp=audioCtx.createBiquadFilter();lp.type='lowpass';lp.Q.value=1.6;
- const hp=audioCtx.createBiquadFilter();hp.type='highpass';hp.frequency.value=55;
- const body=audioCtx.createBiquadFilter();body.type='peaking';body.frequency.value=240;body.Q.value=1.1;body.gain.value=5;
- const engineGain=audioCtx.createGain();engineGain.gain.value=0;
- osc1.connect(g1);osc2.connect(g2);osc3.connect(g3);osc4.connect(g4);
- g1.connect(pre);g2.connect(pre);g3.connect(pre);g4.connect(pre);
- pre.connect(shaper);shaper.connect(lp);lp.connect(body);body.connect(hp);hp.connect(engineGain);engineGain.connect(audioMaster);
- // Intake / exhaust air noise layer
- const noiseBuf=audioCtx.createBuffer(1,audioCtx.sampleRate*2,audioCtx.sampleRate);const nd=noiseBuf.getChannelData(0);for(let i=0;i<nd.length;i++)nd[i]=Math.random()*2-1;
- const noise=audioCtx.createBufferSource();noise.buffer=noiseBuf;noise.loop=true;
- const nFilter=audioCtx.createBiquadFilter();nFilter.type='bandpass';nFilter.frequency.value=900;nFilter.Q.value=.7;
- const noiseGain=audioCtx.createGain();noiseGain.gain.value=0;
- noise.connect(nFilter);nFilter.connect(noiseGain);noiseGain.connect(audioMaster);
- osc1.start();osc2.start();osc3.start();osc4.start();noise.start();
- engineNodes={osc1,osc2,osc3,osc4,g1,g2,g3,g4,pre,lp,hp,body,engineGain,noiseGain,nFilter};
+ const mkOsc=t=>{const o=audioCtx.createOscillator();o.type=t;return o};
+ const mkGain=v=>{const g=audioCtx.createGain();g.gain.value=v;return g};
+ // Engine pulse train: firing fundamental, half-order lump, 2x/quarter sub, 1.5x uneven-bank growl and 3x rasp.
+ const osc1=mkOsc('sawtooth'),osc2=mkOsc('square'),osc3=mkOsc('sawtooth'),osc4=mkOsc('triangle'),osc5=mkOsc('triangle'),osc6=mkOsc('square');
+ const g1=mkGain(.5),g2=mkGain(.32),g3=mkGain(.18),g4=mkGain(.34),g5=mkGain(.12),g6=mkGain(.05);
+ const pre=mkGain(.86);
+ const shaper=audioCtx.createWaveShaper();const curve=new Float32Array(2048);for(let i=0;i<2048;i++){const x=i/2047*2-1;curve[i]=Math.tanh(x*2.9+.16)*.76}shaper.curve=curve;shaper.oversample='2x';
+ const lp=audioCtx.createBiquadFilter();lp.type='lowpass';lp.Q.value=1.4;
+ const body=audioCtx.createBiquadFilter();body.type='peaking';body.frequency.value=220;body.Q.value=1.1;body.gain.value=4;
+ const howl=audioCtx.createBiquadFilter();howl.type='peaking';howl.frequency.value=900;howl.Q.value=1.8;howl.gain.value=3;
+ const hp=audioCtx.createBiquadFilter();hp.type='highpass';hp.frequency.value=48;
+ const tremGain=mkGain(1),engineGain=mkGain(0);
+ osc1.connect(g1);osc2.connect(g2);osc3.connect(g3);osc4.connect(g4);osc5.connect(g5);osc6.connect(g6);
+ g1.connect(pre);g2.connect(pre);g3.connect(pre);g4.connect(pre);g5.connect(pre);g6.connect(pre);
+ pre.connect(shaper);shaper.connect(lp);lp.connect(body);body.connect(howl);howl.connect(hp);hp.connect(tremGain);tremGain.connect(engineGain);engineGain.connect(audioMaster);
+ // Half-order tremolo gives boxer burble / V8 lope / V10 flutter at idle and under light load.
+ const lfo=mkOsc('sine'),lfoGain=mkGain(0);lfo.connect(lfoGain);lfoGain.connect(tremGain.gain);
+ // Two air bands: low-mid exhaust noise and a brighter intake hiss for load/induction character.
+ const noise=makeLoopNoise();
+ const nFilter=audioCtx.createBiquadFilter();nFilter.type='bandpass';nFilter.frequency.value=900;nFilter.Q.value=.75;
+ const noiseGain=mkGain(0);noise.connect(nFilter);nFilter.connect(noiseGain);noiseGain.connect(audioMaster);
+ const nFilter2=audioCtx.createBiquadFilter();nFilter2.type='bandpass';nFilter2.frequency.value=2600;nFilter2.Q.value=1.4;
+ const noiseGain2=mkGain(0);noise.connect(nFilter2);nFilter2.connect(noiseGain2);noiseGain2.connect(audioMaster);
+ // Turbo spool whistle and straight-cut gearbox whine, faded in per drivetrain/vehicle.
+ const turboOsc=mkOsc('triangle');turboOsc.frequency.value=2400;
+ const turboBp=audioCtx.createBiquadFilter();turboBp.type='bandpass';turboBp.frequency.value=2400;turboBp.Q.value=4;
+ const turboGain=mkGain(0);turboOsc.connect(turboBp);turboBp.connect(turboGain);turboGain.connect(audioMaster);
+ const whineOsc=mkOsc('sawtooth');whineOsc.frequency.value=1600;
+ const whineBp=audioCtx.createBiquadFilter();whineBp.type='bandpass';whineBp.frequency.value=1600;whineBp.Q.value=11;
+ const whineGain=mkGain(0);whineOsc.connect(whineBp);whineBp.connect(whineGain);whineGain.connect(audioMaster);
+ osc1.start();osc2.start();osc3.start();osc4.start();osc5.start();osc6.start();lfo.start();noise.start();turboOsc.start();whineOsc.start();
+ engineNodes={osc1,osc2,osc3,osc4,osc5,osc6,g1,g2,g3,g4,g5,g6,pre,lp,hp,body,howl,engineGain,noiseGain,noiseGain2,nFilter,nFilter2,lfo,lfoGain,tremGain,turboOsc,turboBp,turboGain,whineOsc,whineBp,whineGain};
+ // Continuous road roar, gravel chatter, wind buffeting and tyre-squeal layer.
+ const noiseRoad=makeLoopNoise();
+ const roadLp=audioCtx.createBiquadFilter();roadLp.type='lowpass';roadLp.frequency.value=260;roadLp.Q.value=.6;
+ const roadHp=audioCtx.createBiquadFilter();roadHp.type='highpass';roadHp.frequency.value=42;
+ const roadGain=mkGain(0);noiseRoad.connect(roadLp);roadLp.connect(roadHp);roadHp.connect(roadGain);roadGain.connect(audioMaster);
+ const noiseGravel=makeLoopNoise();
+ const gravelBp=audioCtx.createBiquadFilter();gravelBp.type='bandpass';gravelBp.frequency.value=1100;gravelBp.Q.value=.55;
+ const gravelGain=mkGain(0);noiseGravel.connect(gravelBp);gravelBp.connect(gravelGain);gravelGain.connect(audioMaster);
+ const noiseWind=makeLoopNoise();
+ const windBp=audioCtx.createBiquadFilter();windBp.type='bandpass';windBp.frequency.value=420;windBp.Q.value=.45;
+ const windGain=mkGain(0);noiseWind.connect(windBp);windBp.connect(windGain);windGain.connect(audioMaster);
+ const noiseSkid=makeLoopNoise();
+ const skidBp=audioCtx.createBiquadFilter();skidBp.type='bandpass';skidBp.frequency.value=1450;skidBp.Q.value=5.5;
+ const skidNoiseGain=mkGain(.7);noiseSkid.connect(skidBp);skidBp.connect(skidNoiseGain);
+ const skidOsc1=mkOsc('sawtooth');skidOsc1.frequency.value=1180;const skidOsc2=mkOsc('sawtooth');skidOsc2.frequency.value=1187;
+ const skidToneBp=audioCtx.createBiquadFilter();skidToneBp.type='bandpass';skidToneBp.frequency.value=1350;skidToneBp.Q.value=2.8;
+ const skidToneGain=mkGain(.16);skidOsc1.connect(skidToneBp);skidOsc2.connect(skidToneBp);skidToneBp.connect(skidToneGain);
+ const skidMix=mkGain(1),skidTrem=mkGain(1),skidGain=mkGain(0);
+ skidNoiseGain.connect(skidMix);skidToneGain.connect(skidMix);skidMix.connect(skidTrem);skidTrem.connect(skidGain);skidGain.connect(audioMaster);
+ const skidLfo=mkOsc('sine');skidLfo.frequency.value=10;const skidLfoGain=mkGain(.24);skidLfo.connect(skidLfoGain);skidLfoGain.connect(skidTrem.gain);
+ // Metal-on-barrier scrape/grind: bright band-limited noise plus a resonant body tone that follows relative speed.
+ const noiseScrape=makeLoopNoise();
+ const scrapeBp=audioCtx.createBiquadFilter();scrapeBp.type='bandpass';scrapeBp.frequency.value=1900;scrapeBp.Q.value=2.2;
+ const scrapePeak=audioCtx.createBiquadFilter();scrapePeak.type='peaking';scrapePeak.frequency.value=3400;scrapePeak.Q.value=1.6;scrapePeak.gain.value=6;
+ const scrapeOsc=mkOsc('sawtooth');scrapeOsc.frequency.value=310;
+ const scrapeRingBp=audioCtx.createBiquadFilter();scrapeRingBp.type='bandpass';scrapeRingBp.frequency.value=620;scrapeRingBp.Q.value=18;
+ const scrapeMix=mkGain(1),scrapeGain=mkGain(0);
+ noiseScrape.connect(scrapeBp);scrapeBp.connect(scrapePeak);scrapePeak.connect(scrapeMix);
+ scrapeOsc.connect(scrapeRingBp);scrapeRingBp.connect(scrapeMix);scrapeMix.connect(scrapeGain);scrapeGain.connect(audioMaster);
+ noiseScrape.start();scrapeOsc.start();
+ carNodes={roadGain,roadLp,roadHp,gravelGain,gravelBp,windGain,windBp,skidGain,skidBp,skidToneBp,skidOsc1,skidOsc2,skidLfo,skidTrem,scrapeGain,scrapeBp,scrapeOsc,scrapeRingBp};
  audioMaster.gain.setTargetAtTime(audioOn?.55:0,audioCtx.currentTime,.05);
  if(audioCtx.state==='suspended')audioCtx.resume();
 }
@@ -4197,17 +4322,24 @@ addEventListener('keydown',unlockAudio);addEventListener('pointerdown',unlockAud
 addEventListener('keydown',e=>{if(e.code==='KeyM')setAudioEnabled(!audioOn)});
 function updateEngineAudio(dt){
  if(!engineNodes||!audioCtx||audioCtx.state!=='running'||!audioOn)return;
- const sp=Math.hypot(car.vx,car.vz)*SPEED_KMH,fx=-Math.sin(car.a),fz=-Math.cos(car.a),vLong=car.vx*fx+car.vz*fz;
- const throttle=down('ArrowUp')||down('KeyW'),reverse=down('ArrowDown')||down('KeyS'),brake=down('Space');
+ const sp=Math.hypot(car.vx,car.vz)*SPEED_KMH;
+ const throttle=!!(down('ArrowUp')||down('KeyW')),reverse=!!(down('ArrowDown')||down('KeyS')),brake=!!down('Space');
  const running=!exploded&&engineHealth>0&&!engineStalled;
+ const t=audioCtx.currentTime,n=engineNodes;
+ const gt=vehicleMode==='gt86',sport=vehicleMode==='sport',hatch=vehicleMode==='hatch',sedan=vehicleMode==='sedan',suv=vehicleMode==='suv',turboFour=hatch||sedan||suv,four=gt||turboFour;
+ const cyl=sport?4:four?2:5;
+ const prevBoost=carAudioState.boost;
  let gear=0,rpmTarget=running?950:0;
  if(!running){gear=0;rpmTarget=0}
  else{
   gear=dyn.gear;rpmTarget=Math.max(650,dyn.rpm||vp.idleRpm||950);
   if(engineHealth<40)rpmTarget*=.9;
+  // Fuel-cut flutter at the limiter (audible only when the gearbox cannot upshift, e.g. neutral/flat out).
+  if(throttle&&gear>0&&engineRpm>(vp.redline||8000)*.975)rpmTarget-=130+Math.sin(t*61)*105;
  }
- const gt=vehicleMode==='gt86',sport=vehicleMode==='sport',hatch=vehicleMode==='hatch',sedan=vehicleMode==='sedan',suv=vehicleMode==='suv',turboFour=hatch||sedan||suv,four=gt||turboFour;
  if(dyn.shiftTimer>0)shiftCut=Math.max(shiftCut,gt?.10:sport?.11:turboFour?.12:.14);
+ const shifted=running&&gear>0&&lastGear>0&&gear!==lastGear,upshift=shifted&&gear>lastGear;
+ if(shifted)playShiftSound(vehicleMode,upshift,throttle);
  lastGear=gear;shiftCut=Math.max(0,shiftCut-dt);
  engineRpm+=(rpmTarget-engineRpm)*(1-Math.exp(-dt*(rpmTarget>engineRpm?14:10)));
  if(shiftCut>0||dyn.shiftTimer>0)engineRpm*=.93;
@@ -4215,30 +4347,258 @@ function updateEngineAudio(dt){
  let sput=1,rpmWobble=1;
  if(running&&engineHealth<70){
   audioMisfireNext-=dt;const heavy=engineHealth<40;
-  if(audioMisfireNext<=0){audioMisfire=.045+Math.random()*(heavy?.17:.11);audioMisfireNext=(heavy?.1:.17)+Math.random()*(heavy?.4:.62)}
+  if(audioMisfireNext<=0){audioMisfire=.045+Math.random()*(heavy?.17:.11);audioMisfireNext=(heavy?.1:.17)+Math.random()*(heavy?.35:.55)}
   if(audioMisfire>0){audioMisfire-=dt;sput=heavy?.06:.16;rpmWobble=1-(heavy?.32:.16)*(.5+Math.random()*.5)}
  }
  if(!running){sput=0;audioMisfire=0}
- // Firing frequency is 5 pulses/rev for the V10, 2 for the GT86 flat-four, Hatch and Sedan turbo fours, 4 for the SPORT cross-plane V8.
- const f=Math.max(12,engineRpm/60*(sport?4:four?2:5)*rpmWobble),t=audioCtx.currentTime,n=engineNodes;
+ // Firing frequency: 5 pulses/rev V10, 2 GT86 flat-four and turbo fours, 4 cross-plane SPORT V8.
+ const f=Math.max(12,engineRpm/60*cyl*rpmWobble);
+ const load=running?(throttle?1:reverse?.55:brake?.15:.28):0;
+ const cut=(shiftCut>0||dyn.shiftTimer>0)?.45:1;
+ const loadedCut=(throttle&&gear>0&&engineRpm>(vp.redline||8000)*.975)?(.78+.22*Math.sign(Math.sin(t*64))):1;
+ const redNorm=Math.min(1.25,engineRpm/Math.max(1,vp.redline||8000));
  n.osc1.frequency.setTargetAtTime(f,t,.02);
  n.osc2.frequency.setTargetAtTime(f*.5,t,.02);
  n.osc3.frequency.setTargetAtTime(f*2.004,t,.02);
  n.osc4.frequency.setTargetAtTime(f*.25,t,.02);
+ n.osc5.frequency.setTargetAtTime(f*1.5,t,.025);
+ n.osc6.frequency.setTargetAtTime(f*3.006,t,.025);
  n.osc2.detune.setTargetAtTime((sport?-22:gt?-26:turboFour?-24:-18)+engineRpm*(gt?.004:sport?.003:turboFour?.0035:.002),t,.05);
  n.osc3.detune.setTargetAtTime(gt?7:turboFour?9:12,t,.05);
- n.g1.gain.setTargetAtTime(sport?.54:gt?.58:turboFour?.52:.5,t,.06);
- n.g2.gain.setTargetAtTime((sport?.42:gt?.52:turboFour?.44:.32)*((four||sport)?1+.1*Math.sin(t*12+engineRpm*.0017):1),t,.06);
- n.g3.gain.setTargetAtTime(sport?.13:gt?.1:turboFour?.11:.18,t,.06);
- n.g4.gain.setTargetAtTime(sport?.24:gt?.17:turboFour?.22:.34,t,.06);
- const load=running?(throttle?1:reverse?.55:brake?.15:.28):0,cut=(shiftCut>0||dyn.shiftTimer>0)?.45:1;
- const vol=running?(.055+.14*load*(.35+.65*Math.min(1,engineRpm/8000)))*cut*(sport?1.07:gt?1.04:turboFour?1:1)*sput:0;
+ const gv=gt?{g1:.56,g2:.5,g3:.1,g4:.2,g5:.17,g6:.03}:sport?{g1:.54,g2:.42,g3:.13,g4:.24,g5:.14,g6:.04}:turboFour?{g1:.52,g2:.44,g3:.11,g4:.22,g5:.12,g6:.045}:{g1:.5,g2:.32,g3:.18,g4:.34,g5:.1,g6:.055};
+ const burble=(four||sport)?1+.1*Math.sin(t*12+engineRpm*.0017):1;
+ n.g1.gain.setTargetAtTime(gv.g1,t,.06);
+ n.g2.gain.setTargetAtTime(gv.g2*burble*(gt?1.06:suv?1.12:1),t,.06);
+ n.g3.gain.setTargetAtTime(gv.g3*(throttle?1.15:.72),t,.06);
+ n.g4.gain.setTargetAtTime(gv.g4*(suv?1.18:1),t,.06);
+ n.g5.gain.setTargetAtTime(gv.g5*(gt?1.08:hatch?.92:1),t,.06);
+ n.g6.gain.setTargetAtTime(gv.g6*(throttle?1.15:.65),t,.06);
+ // Half-order lope/tremolo: lumpy at idle, cleans up under load and revs.
+ const lopeDepth=(gt?.24:sport?.19:turboFour?.12:.095)*(1-.55*load)*(1-.35*Math.min(1,redNorm));
+ n.lfo.frequency.setTargetAtTime(Math.max(4,f*.5),t,.08);
+ n.lfoGain.gain.setTargetAtTime(lopeDepth,t,.12);
+ const vol=running?(.052+.135*load*(.35+.65*Math.min(1,engineRpm/8000)))*cut*loadedCut*(sport?1.08:gt?1.04:turboFour?(hatch?.96:suv?1.08:1):1)*sput:0;
  n.engineGain.gain.setTargetAtTime(vol,t,.035);
- n.lp.frequency.setTargetAtTime(sport?280+engineRpm*.54+load*engineRpm*.34+(throttle?760:0):gt?240+engineRpm*.48+load*engineRpm*.3+(throttle?650:0):turboFour?300+engineRpm*.55+load*engineRpm*.4+(throttle?850:0):320+engineRpm*.62+load*engineRpm*.38+(throttle?900:0),t,.04);
- n.noiseGain.gain.setTargetAtTime((.006+.05*load)*Math.min(1,engineRpm/7000)*(throttle?1.8:.5)*cut*(gt?.85:sport?.92:turboFour?.9:1)*sput,t,.05);
- n.nFilter.frequency.setTargetAtTime(sport?220+engineRpm*.46+f*2.4:gt?190+engineRpm*.42+f*2.7:turboFour?240+engineRpm*.44+f*2.5:260+engineRpm*.5+f*2.2,t,.05);
- n.body.frequency.setTargetAtTime(sport?Math.min(320,120+f*1.8):gt?Math.min(190,110+f*2.2):turboFour?Math.min(280,118+f*2):Math.min(520,f*1.4),t,.05);
+ const lpBase=sport?260:gt?230:turboFour?(suv?210:245):300;
+ const lpRpm=sport?.52:gt?.46:turboFour?(suv?.44:.5):.58;
+ const lpLoad=sport?.32:gt?.29:turboFour?(suv?.3:.34):.36;
+ const lpDrive=sport?700:gt?620:turboFour?(suv?520:700):850;
+ n.lp.frequency.setTargetAtTime(Math.max(180,Math.min(9000,lpBase+engineRpm*lpRpm+load*engineRpm*lpLoad+(throttle?lpDrive:0))),t,.04);
+ n.hp.frequency.setTargetAtTime(Math.max(36,Math.min(70,48+load*10-engineRpm*.002)),t,.05);
+ n.noiseGain.gain.setTargetAtTime((.005+.05*load)*Math.min(1,engineRpm/7000)*(throttle?1.8:.5)*cut*(gt?.85:sport?.92:turboFour?.9:1)*sput,t,.05);
+ n.nFilter.frequency.setTargetAtTime(sport?220+engineRpm*.46+f*2.4:gt?190+engineRpm*.42+f*2.7:turboFour?230+engineRpm*.42+f*2.4:260+engineRpm*.5+f*2.2,t,.05);
+ n.nFilter.Q.setTargetAtTime(turboFour?1.05:.7,t,.1);
+ n.noiseGain2.gain.setTargetAtTime((.0015+.014*load)*Math.min(1,engineRpm/7500)*(throttle?2.1:.35)*cut*sput*(gt?1.15:turboFour?1.05:.9),t,.05);
+ n.nFilter2.frequency.setTargetAtTime((gt?1500:sport?1700:turboFour?1900:1600)+engineRpm*.22+f*1.6,t,.06);
+ n.body.frequency.setTargetAtTime(sport?Math.min(300,120+f*1.8):gt?Math.min(190,110+f*2.2):turboFour?Math.min(260,112+f*1.9):Math.min(480,f*1.4),t,.05);
  n.body.gain.setTargetAtTime(sport?6.2:gt?7.5:turboFour?6:5,t,.08);
+ n.howl.frequency.setTargetAtTime(sport?620+f*1.05:gt?720+f*1.3:turboFour?520+f*1.1:880+f*1.45,t,.07);
+ n.howl.Q.setTargetAtTime(sport?2.1:gt?2.4:turboFour?1.8:1.7,t,.08);
+ n.howl.gain.setTargetAtTime((sport?4.5:gt?3.8:turboFour?2.6:5.2)*(.4+.6*load)*(.5+.5*Math.min(1,redNorm)),t,.08);
+ // Straight-cut gearbox whine rises with road speed/gear.
+ const whineFreq=Math.max(320,Math.min(6500,(engineRpm/60)*(16+Math.min(6,Math.abs(gear))*1.6)));
+ n.whineOsc.frequency.setTargetAtTime(whineFreq,t,.04);
+ n.whineBp.frequency.setTargetAtTime(whineFreq,t,.04);
+ n.whineGain.gain.setTargetAtTime((.004+.006*Math.min(1,load))*(sport?1.5:1)*(sport?1:gt?.35:turboFour?.22:.15)*Math.min(1,redNorm)*cut*sput*(running?1:0),t,.06);
+ // Turbo spool pressure and lift-off blow-off for the turbo fours.
+ const boostTarget=(running&&turboFour&&throttle&&!reverse)?Math.min(1,.25+.75*redNorm):0;
+ const boostRate=boostTarget>carAudioState.boost?(hatch?2.8:suv?1.7:2.3):3.6;
+ carAudioState.boost+=(boostTarget-carAudioState.boost)*Math.min(1,dt*boostRate);
+ const boost=carAudioState.boost;
+ if(turboFour){
+  const tf=1400+boost*Math.min(1,redNorm)*5200+engineRpm*1.1;
+  n.turboOsc.frequency.setTargetAtTime(tf,t,.05);
+  n.turboBp.frequency.setTargetAtTime(tf,t,.05);
+  n.turboGain.gain.setTargetAtTime(boost*(.007+.018*load*Math.min(1,redNorm))*cut*sput*(hatch?1.1:suv?.8:1),t,.07);
+ }else n.turboGain.gain.setTargetAtTime(0,t,.08);
+ carAudioState.blowCooldown=Math.max(0,carAudioState.blowCooldown-dt);
+ if(turboFour&&running&&!throttle&&!reverse&&prevBoost>.28&&carAudioState.blowCooldown<=0){playBlowOffSound(prevBoost);carAudioState.blowCooldown=.55;carAudioState.boost*=.35}
+ // Overrun burble/crackle on a trailing throttle at high rpm; intensity follows the engine character.
+ if(running){
+  const overrun=!throttle&&!reverse&&!brake&&sp>18&&engineRpm>2800&&gear>0;
+  const popLevel=sport?1:gt?.8:turboFour?.42:.72;
+  carAudioState.popCooldown=Math.max(0,carAudioState.popCooldown-dt);
+  if(overrun){
+   carAudioState.popTimer-=dt*popLevel*(.6+.8*Math.min(1,redNorm));
+   if(carAudioState.popTimer<=0&&carAudioState.popCooldown<=0){
+    playExhaustPop(.45+.55*redNorm*(.5+Math.random()*.5),vehicleMode);
+    carAudioState.popCooldown=.045;carAudioState.popTimer=.08+Math.random()*(sport?.2:gt?.26:.36);
+   }
+  }else carAudioState.popTimer=Math.min(carAudioState.popTimer,.45);
+ }else carAudioState.popTimer=.45;
+}
+function updateCarAudio(dt){
+ if(!audioCtx||audioCtx.state!=='running'||!audioOn||!carNodes)return;
+ const t=audioCtx.currentTime,c=carNodes,sp=Math.hypot(car.vx,car.vz);
+ const grounded=car.grounded,surf=surfaceTraction(car.x,car.z),gravel=surf.grip<.9;
+ let maxSlip=0,spin=0;
+ for(let i=0;i<4;i++){
+  if(wheelDetached[i])continue;
+  const a=Math.abs(dyn.wheelSlip[i]||0);if(a>maxSlip)maxSlip=a;
+  const ws=Math.abs(dyn.wheelspin||0);if(ws>spin)spin=ws;
+ }
+ let skidTarget=0;
+ if(grounded&&sp>2.5){
+  const lateral=Math.min(1,Math.max(0,maxSlip-.11)*4.8)*Math.min(1,sp/11);
+  const spinSkid=Math.min(1,Math.max(0,spin-1.01)*1.9);
+  const brakeLock=(down('Space')&&sp>4&&Math.abs(dyn.aLong)>vp.brakeG*GRAVITY*.82)?Math.min(.55,Math.max(0,maxSlip-.04)*3):0;
+  skidTarget=Math.max(lateral,spinSkid,brakeLock)*(gravel?.45:1)*(.55+.45*(1-Math.max(0,Math.min(1,damage/130))));
+ }
+ const skidSm=Math.min(1,dt*(skidTarget>carAudioState.skid?14:6));
+ carAudioState.skid+=(skidTarget-carAudioState.skid)*skidSm;
+ const skid=Math.max(0,Math.min(1,carAudioState.skid));
+ const skidFreq=1050+skid*750+Math.min(600,sp*14)+Math.sin(t*7.3)*35;
+ c.skidBp.frequency.setTargetAtTime(skidFreq,t,.04);
+ c.skidToneBp.frequency.setTargetAtTime(skidFreq*1.22,t,.04);
+ c.skidOsc1.frequency.setTargetAtTime(skidFreq*1.02,t,.04);
+ c.skidOsc2.frequency.setTargetAtTime(skidFreq*1.53,t,.04);
+ c.skidLfo.frequency.setTargetAtTime(8.5+skid*5.5,t,.1);
+ c.skidGain.gain.setTargetAtTime(skid*(gravel?.055:.105),t,.045);
+ const spN=Math.min(1.45,sp/80);
+ const roadTarget=grounded?Math.min(.055,.003+.032*Math.pow(spN,1.25))*(gravel?.55:1):0;
+ const windTarget=Math.min(.065,.002+.042*Math.pow(spN,2.05))*(grounded?1:.85);
+ const gravelTarget=gravel&&grounded?Math.min(.06,.003+.045*Math.min(1.25,sp/45)):0;
+ c.roadGain.gain.setTargetAtTime(roadTarget,t,.08);
+ c.windGain.gain.setTargetAtTime(windTarget,t,.09);
+ c.gravelGain.gain.setTargetAtTime(gravelTarget,t,.07);
+ c.roadLp.frequency.setTargetAtTime(210+sp*4.2+(gravel?200:0),t,.1);
+ c.windBp.frequency.setTargetAtTime(300+sp*23,t,.1);
+ c.gravelBp.frequency.setTargetAtTime(950+Math.min(700,sp*9),t,.12);
+ // Suspension bottoming / hard bump thud when a corner compresses past its bump stop.
+ carAudioState.bottomCooldown=Math.max(0,carAudioState.bottomCooldown-dt);
+ if(grounded&&carAudioState.bottomCooldown<=0){
+  let mc=-9;for(let i=0;i<4;i++){if(wheelDetached[i])continue;const sc=dyn.suspComp[i]||0;if(sc>mc)mc=sc}
+  if(mc>1.02&&sp>1.2){playSuspensionThud(Math.min(1,(mc-1)*1.8+.15));carAudioState.bottomCooldown=.26}
+ }
+ // Barrier scrape: decays quickly once the car separates from the wall; pitch follows sliding speed.
+ carAudioState.scrape=Math.max(0,carAudioState.scrape-dt*2.6);
+ const scN=Math.min(1,carAudioState.scrape);
+ const scrapeFreq=1500+Math.min(2600,sp*48)+scN*450;
+ c.scrapeBp.frequency.setTargetAtTime(scrapeFreq,t,.035);
+ c.scrapeOsc.frequency.setTargetAtTime(240+sp*11+scN*90,t,.05);
+ c.scrapeRingBp.frequency.setTargetAtTime(520+sp*22+scN*120,t,.05);
+ c.scrapeGain.gain.setTargetAtTime(scN*(.055+.075*scN),t,.035);
+}
+function updateAudioPaused(dt){
+ if(!engineNodes||!audioCtx||audioCtx.state!=='running'||!audioOn)return;
+ const t=audioCtx.currentTime,n=engineNodes,c=carNodes;
+ n.engineGain.gain.setTargetAtTime(0,t,.08);
+ n.turboGain.gain.setTargetAtTime(0,t,.08);n.whineGain.gain.setTargetAtTime(0,t,.08);
+ if(c){for(const k of ['skidGain','roadGain','gravelGain','windGain'])c[k].gain.setTargetAtTime(0,t,.06)}
+}
+// ---- One-shot car SFX (shared noise buffer + short envelopes, rate-limited so crashes never stack) ----
+function playSuspensionThud(strength=1){
+ if(!audioLive())return;const now=audioCtx.currentTime;if(now-lastClunkSoundAt<.09)return;lastClunkSoundAt=now;audioEventCounts.thud++;
+ try{
+  const s=Math.max(.12,Math.min(1,strength));
+  const src=audioCtx.createBufferSource();src.buffer=getSharedNoise();src.playbackRate.value=.7+Math.random()*.3;
+  const lp=audioCtx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=300+s*480;lp.Q.value=.8;
+  const g=audioCtx.createGain(),dur=.16+s*.2;
+  g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(.2*s+.05,now+.006);g.gain.exponentialRampToValueAtTime(.001,now+dur);
+  src.connect(lp);lp.connect(g);g.connect(audioMaster);src.start(now,Math.random()*1.2,dur+.05);src.stop(now+dur+.1);
+  const o=audioCtx.createOscillator();o.type='sine';o.frequency.setValueAtTime(96,now);o.frequency.exponentialRampToValueAtTime(42,now+.14);
+  const og=audioCtx.createGain();og.gain.setValueAtTime(.11*s+.03,now);og.gain.exponentialRampToValueAtTime(.001,now+.22);
+  o.connect(og);og.connect(audioMaster);o.start(now);o.stop(now+.24);
+ }catch(e){}
+}
+function playImpactSound(sevKmh,tangKmh=0,material='wall'){
+ if(!audioLive()||sevKmh<4.5)return;
+ const now=audioCtx.currentTime;if(now-lastCrashSoundAt<.045)return;lastCrashSoundAt=now;audioEventCounts.impact++;
+ const s=Math.max(0,Math.min(1,(sevKmh-4)/110)),isCar=material==='car',concrete=material==='wall';
+ const amp=Math.min(.95,.16+.68*Math.pow(s,.72));
+ try{
+  // Low structural thump under the sheet-metal crunch.
+  const th=audioCtx.createOscillator();th.type='sine';th.frequency.setValueAtTime(isCar?88:concrete?64:74,now);th.frequency.exponentialRampToValueAtTime(isCar?38:concrete?30:34,now+.18);
+  const thg=audioCtx.createGain();thg.gain.setValueAtTime(.001,now);thg.gain.exponentialRampToValueAtTime((.3+.34*s)*(isCar?.9:1),now+.006);thg.gain.exponentialRampToValueAtTime(.001,now+.26+.12*s);
+  th.connect(thg);thg.connect(audioMaster);th.start(now);th.stop(now+.42);
+  const burst=(rate,type,freq,q,gain,attack,decay,detune)=>{
+   const src=audioCtx.createBufferSource();src.buffer=getSharedNoise();src.playbackRate.value=rate;
+   const f=audioCtx.createBiquadFilter();f.type=type;f.frequency.setValueAtTime(freq,now);if(detune)f.frequency.exponentialRampToValueAtTime(detune,now+decay);f.Q.value=q;
+   const g=audioCtx.createGain();g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(gain,now+attack);g.gain.exponentialRampToValueAtTime(.001,now+decay);
+   src.connect(f);f.connect(g);g.connect(audioMaster);src.start(now,Math.random()*1.4,decay+.04);src.stop(now+decay+.08);
+  };
+  burst(.7+Math.random()*.5,'bandpass',isCar?520:concrete?420:380+Math.random()*160,isCar?1.2:.9,.34*amp+.06,.005,.24+.3*s,isCar?210:120);
+  burst(1.1+Math.random()*.5,'bandpass',1450+Math.random()*900,1.8,.17*amp*(.4+s*.8),.004,.12+.2*s,420);
+  // Inharmonic metal partials: barriers ring, traffic bodies thud, concrete is duller.
+  const partials=isCar?[230,390,615]:concrete?[190,430,640]:[175,320,545,870,1290];
+  for(let i=0;i<partials.length;i++){
+   const f0=partials[i]*(.86+Math.random()*.28);
+   const o=audioCtx.createOscillator();o.type=i%2?'triangle':'sine';o.frequency.setValueAtTime(f0,now);o.frequency.exponentialRampToValueAtTime(f0*.9,now+.25);
+   const g=audioCtx.createGain(),pk=(.05+.075*s)*(isCar?.75:1)/(1+i*.28),dur=.18+.22*s+Math.random()*.16;
+   g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(Math.max(.002,pk),now+.004+i*.002);g.gain.exponentialRampToValueAtTime(.001,now+dur);
+   o.connect(g);g.connect(audioMaster);o.start(now);o.stop(now+dur+.03);
+  }
+  if(tangKmh>6)burst(1.2,'bandpass',2200,.8,Math.min(.22,.03+Math.min(.18,tangKmh/400)),.02,.22+Math.min(.25,tangKmh/190),900);
+  // Heavy fold: delayed low metal groan as the structure settles into its crush.
+  if(sevKmh>42&&!isCar){
+   const g=audioCtx.createOscillator();g.type='sawtooth';g.frequency.setValueAtTime(145,now+.05);g.frequency.exponentialRampToValueAtTime(62,now+.55);
+   const gf=audioCtx.createBiquadFilter();gf.type='lowpass';gf.frequency.value=420;gf.Q.value=2.4;
+   const gg=audioCtx.createGain();gg.gain.setValueAtTime(.001,now+.04);gg.gain.exponentialRampToValueAtTime(.1+.12*s,now+.11);gg.gain.exponentialRampToValueAtTime(.001,now+.62+.2*s);
+   g.connect(gf);gf.connect(gg);gg.connect(audioMaster);g.start(now+.04);g.stop(now+.92);
+  }
+ }catch(e){}
+}
+function playExhaustPop(strength=1,mode='r8'){
+ if(!audioLive())return;audioEventCounts.pop++;
+ const now=audioCtx.currentTime,gt=mode==='gt86',sport=mode==='sport',turbo=mode==='hatch'||mode==='sedan'||mode==='suv';
+ const s=Math.max(.15,Math.min(1,strength));
+ try{
+  const src=audioCtx.createBufferSource();src.buffer=getSharedNoise();src.playbackRate.value=.7+Math.random()*.8;
+  const f=audioCtx.createBiquadFilter();f.type='bandpass';f.frequency.setValueAtTime((sport?190:gt?150:turbo?240:230)*(.8+Math.random()*.5),now);f.frequency.exponentialRampToValueAtTime(sport?95:gt?80:turbo?130:120,now+.07);f.Q.value=turbo?1.6:2.4;
+  const g=audioCtx.createGain(),dur=.055+Math.random()*(sport?.07:gt?.09:.06);
+  g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime((.11+.25*s)*(sport?1.05:gt?.95:turbo?.62:.85),now+.004);g.gain.exponentialRampToValueAtTime(.001,now+dur);
+  src.connect(f);f.connect(g);g.connect(audioMaster);src.start(now,Math.random()*1.5,dur+.03);src.stop(now+dur+.06);
+  if(s>.45){
+   const o=audioCtx.createOscillator();o.type='triangle';o.frequency.setValueAtTime(120+Math.random()*70,now);o.frequency.exponentialRampToValueAtTime(55,now+.045);
+   const og=audioCtx.createGain();og.gain.setValueAtTime(.11*s,now);og.gain.exponentialRampToValueAtTime(.001,now+.075);
+   o.connect(og);og.connect(audioMaster);o.start(now);o.stop(now+.085);
+  }
+ }catch(e){}
+}
+function playShiftSound(mode,upshift,throttle){
+ if(!audioLive())return;audioEventCounts.shift++;
+ if(!upshift){if(throttle)playExhaustPop(.3,mode);return}
+ if(mode==='r8'||mode==='sport'){
+  const now=audioCtx.currentTime;
+  try{
+   const o=audioCtx.createOscillator();o.type='sine';o.frequency.setValueAtTime(118,now);o.frequency.exponentialRampToValueAtTime(66,now+.11);
+   const g=audioCtx.createGain();g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(mode==='sport'?.33:.29,now+.005);g.gain.exponentialRampToValueAtTime(.001,now+.15);
+   o.connect(g);g.connect(audioMaster);o.start(now);o.stop(now+.17);
+  }catch(e){}
+  playExhaustPop(mode==='sport'?.85:.7,mode);
+ }else if(throttle)playExhaustPop(.42,mode);
+}
+function playBlowOffSound(strength=1){
+ if(!audioLive())return;audioEventCounts.blowoff++;
+ const now=audioCtx.currentTime;
+ try{
+  const src=audioCtx.createBufferSource();src.buffer=getSharedNoise();src.playbackRate.value=.9+Math.random()*.2;
+  const f=audioCtx.createBiquadFilter();f.type='bandpass';f.frequency.setValueAtTime(3600,now);f.frequency.exponentialRampToValueAtTime(1100,now+.28);f.Q.value=1.8;
+  const g=audioCtx.createGain(),dur=.26+Math.min(.2,strength*.16);
+  g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(.14+.09*Math.min(1,strength),now+.012);g.gain.exponentialRampToValueAtTime(.001,now+dur);
+  src.connect(f);f.connect(g);g.connect(audioMaster);src.start(now,Math.random(),dur+.03);src.stop(now+dur+.06);
+ }catch(e){}
+}
+function playAirbagSound(){
+ if(!audioLive())return;const now=audioCtx.currentTime;audioEventCounts.airbag++;
+ try{
+  const src=audioCtx.createBufferSource();src.buffer=getSharedNoise();src.playbackRate.value=.85;
+  const f=audioCtx.createBiquadFilter();f.type='highpass';f.frequency.setValueAtTime(700,now);f.frequency.exponentialRampToValueAtTime(1800,now+.16);f.Q.value=.7;
+  const g=audioCtx.createGain();g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(.26,now+.014);g.gain.exponentialRampToValueAtTime(.001,now+.34);
+  src.connect(f);f.connect(g);g.connect(audioMaster);src.start(now,Math.random()*.8,.4);src.stop(now+.42);
+  const o=audioCtx.createOscillator();o.type='sine';o.frequency.setValueAtTime(82,now);o.frequency.exponentialRampToValueAtTime(46,now+.12);
+  const og=audioCtx.createGain();og.gain.setValueAtTime(.23,now);og.gain.exponentialRampToValueAtTime(.001,now+.19);
+  o.connect(og);og.connect(audioMaster);o.start(now);o.stop(now+.21);
+ }catch(e){}
+}
+function playStarterSound(){
+ if(!audioLive())return;const now=audioCtx.currentTime;audioEventCounts.starter++;
+ try{
+  const o=audioCtx.createOscillator();o.type='sawtooth';o.frequency.setValueAtTime(340,now);o.frequency.linearRampToValueAtTime(420,now+.32);o.frequency.linearRampToValueAtTime(280,now+.5);
+  const f=audioCtx.createBiquadFilter();f.type='bandpass';f.frequency.value=1200;f.Q.value=2;
+  const g=audioCtx.createGain();g.gain.setValueAtTime(.001,now);g.gain.exponentialRampToValueAtTime(.1,now+.02);g.gain.setValueAtTime(.1,now+.38);g.gain.exponentialRampToValueAtTime(.001,now+.52);
+  o.connect(f);f.connect(g);g.connect(audioMaster);o.start(now);o.stop(now+.55);
+ }catch(e){}
 }
 
 // ---- Engine health, window shatter, steam/smoke/fire, explosion & burnt wreck ----
@@ -4414,7 +4774,7 @@ function updateEngineWarn(){
 }
 function restartEngine(){
  if(exploded||engineHealth<=0||!engineStalled)return false;
- engineStalled=false;engineStallTimer=4.5+Math.random()*4.5;updateEngineWarn();return true;
+ engineStalled=false;engineStallTimer=4.5+Math.random()*4.5;playStarterSound();updateEngineWarn();return true;
 }
 function damageEngine(amount,hardFront=false){
  if(exploded||amount<=0)return engineHealth;
@@ -5246,7 +5606,7 @@ addEventListener('keydown',e=>{
 const basePixelRatio=nativePixelRatio,minPixelRatio=Math.max(1,basePixelRatio*(coarse?.72:.8));let perfWarm=0,perfAvg=16.7,perfCool=0,lowTier=false,manualQuality=true;
 function setLowTier(){if(lowTier)return;lowTier=true;sun.castShadow=false;renderer.shadowMap.enabled=false;scene.traverse(o=>{if(o.isMesh){const ms=Array.isArray(o.material)?o.material:[o.material];for(const m of ms)if(m)m.needsUpdate=true}});perfCool=2.5}
 function adaptQuality(rawMs,frame){if(manualQuality)return;perfWarm+=frame;if(perfWarm<2.5)return;perfAvg+=(rawMs-perfAvg)*.045;perfCool-=frame;if(perfCool>0)return;if(perfAvg>24&&pixelRatio>minPixelRatio+.001){pixelRatio=Math.max(minPixelRatio,pixelRatio*.9);renderer.setPixelRatio(pixelRatio);perfCool=1.1}else if(perfAvg>38&&pixelRatio<=minPixelRatio+.001&&!lowTier){setLowTier()}else if(perfAvg<16&&pixelRatio<basePixelRatio&&!lowTier){pixelRatio=Math.min(basePixelRatio,pixelRatio*1.05);renderer.setPixelRatio(pixelRatio);perfCool=2.2}}
-let last=performance.now();function loop(t){const realMs=Math.max(0,t-last);last=t;const dtW=Math.min(.25,realMs/1000),frame=Math.min(.5,realMs/1000),paused=document.body.classList.contains('prestart');if(frame>0){stepWeather(dtW);if(!paused){const steps=Math.min(28,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);adaptQuality(Math.min(500,realMs),frame)}}updateWeatherVisuals(dtW);renderCamera(frame);if(!paused)renderHud();renderFrame();requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}if(weatherTransitioning)weatherStartMs-=dt*n*1000;stepWeather(0)},get dyn(){return dyn},get physics(){return vp},get surfaceGrip(){return surfaceTraction(car.x,car.z).grip},get suspension(){return {damage:suspensionDamage.slice(),travel:dyn.suspTravel.slice(),comp:dyn.suspComp.slice(),restitution:0}},get crush(){return {...carCrush}},get heroCar(){return heroCar},get liteCar(){return liteCar},get gt86Car(){return gt86Car},get sportCar(){return sportCar},get hatchCar(){return hatchCar},get sedanCar(){return sedanCar},get suvCar(){return suvCar},get vehicleMode(){return vehicleMode},setVehicleMode,get zoom(){return +camZoom.toFixed(3)},get wheels(){return {hero:heroWheels,lite:liteWheels,gt86:gt86Wheels,sport:sportWheels,hatch:hatchWheels,sedan:sedanWheels,suv:suvWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes}},get soft(){return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:sbVel.reduce((m,v)=>Math.max(m,Math.abs(v)),0)}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier,preset:graphicsPreset,hdr:hdrEnabled,shadows:renderer.shadowMap.enabled,shadowSize:sun.shadow.mapSize.x,composer:!!composer,manual:manualQuality}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},motorway,get mapBounds(){return {left:WALL_LEFT,right:WALL_RIGHT,top:WALL_TOP,bottom:WALL_BOTTOM}},get wheelState(){return {detached:wheelDetached.slice(),events:wheelDetachEvents,lastCorner:lastDetachCorner,clunks:clunkCount,drop:wheelDrop,pitch:wheelPitch,roll:wheelRoll,sparks:sparkAlive,sparksSpawned,alive:detachedWheels.length,detachedWheels:detachedWheels.map(d=>({corner:d.corner,settled:d.settled,age:+d.age.toFixed(3),x:+d.steer.position.x.toFixed(3),y:+d.steer.position.y.toFixed(3),z:+d.steer.position.z.toFixed(3),v:+d.vel.length().toFixed(3),visible:d.steer.visible,parentIsWorld:d.steer.parent===world,radius:d.radius})),hubVisible:brakeHubs.map(h=>h.visible),alert:document.getElementById('wheelAlert').classList.contains('show'),alertText:document.getElementById('wheelAlert').textContent,hudWheels:document.getElementById('wheelText').textContent}},forceDetach(corner=0){detachSequence++;return detachWheel(corner)},get occupants(){return {airbagsFired,airbagDeployCount,airbagTimer,bagsVisible:airbagBags.map(g=>g.visible),bagScale:airbagBags.map(g=>+g.scale.x.toFixed(3)),dummyRotation:+dummyGroup.rotation.x.toFixed(3),dummyVisible:dummyGroup.visible,dummyParent:dummyGroup.parent===carRoot,dummyParentIsWorld:dummyGroup.parent===world,dummyParts:dummyMeshCount,dummyGroups:dummyGroup.children.length,dummyMeshes:dummyMeshCount,dummyMode,dummyEjected,dummySettled,dummyEjectCount,dummySettledAt,dummyPos:dummyGroup.position.toArray().map(v=>+v.toFixed(2)),dummyTorsoX:+dummyTorso.rotation.x.toFixed(3),dummyHeadX:+dummyHead.rotation.x.toFixed(3),dummyHome:dummyHomePos.toArray(),interiorDetail:interiorDetailGroup.visible,hudAirbag:document.getElementById('airbagText').textContent}},testDummyCrash(kmh=150,vx=20,vz=0,nx=1,nz=0){dummyCrash(kmh,vx,vz,nx,nz,nx*0.3,nz*0.3);return {mode:dummyMode,ejected:dummyEjected}},get topSpeed(){return vp.topSpeed}};
+let last=performance.now();function loop(t){const realMs=Math.max(0,t-last);last=t;const dtW=Math.min(.25,realMs/1000),frame=Math.min(.5,realMs/1000),paused=document.body.classList.contains('prestart');if(frame>0){stepWeather(dtW);if(!paused){const steps=Math.min(28,Math.ceil(frame/.02)),h=frame/steps;for(let i=0;i<steps;i++)update(h);updateDentFollow(frame);updateEngineAudio(frame);updateCarAudio(frame);adaptQuality(Math.min(500,realMs),frame)}else updateAudioPaused(frame)}updateWeatherVisuals(dtW);renderCamera(frame);if(!paused)renderHud();renderFrame();requestAnimationFrame(loop)}window.__lab={car,get damage(){return damage},get impact(){return impact},get wallCool(){return wallCool},get keys(){return keys},get touch(){return touch},obstacles,solids,wallBounds,renderer,camera,scene,reset,step(dt=1/60,n=1){for(let i=0;i<n;i++){update(dt);updateDentFollow(dt)}if(weatherTransitioning)weatherStartMs-=dt*n*1000;stepWeather(0)},get dyn(){return dyn},get physics(){return vp},get surfaceGrip(){return surfaceTraction(car.x,car.z).grip},get suspension(){return {damage:suspensionDamage.slice(),travel:dyn.suspTravel.slice(),comp:dyn.suspComp.slice(),restitution:0}},get crush(){return {...carCrush}},get heroCar(){return heroCar},get liteCar(){return liteCar},get gt86Car(){return gt86Car},get sportCar(){return sportCar},get hatchCar(){return hatchCar},get sedanCar(){return sedanCar},get suvCar(){return suvCar},get vehicleMode(){return vehicleMode},setVehicleMode,get zoom(){return +camZoom.toFixed(3)},get wheels(){return {hero:heroWheels,lite:liteWheels,gt86:gt86Wheels,sport:sportWheels,hatch:hatchWheels,sedan:sedanWheels,suv:suvWheels,fallback:fallbackWheels}},get wheelTravel(){return wheelTravel},get audio(){return {ctx:audioCtx,rpm:engineRpm,on:audioOn,nodes:engineNodes,carNodes,state:audioCtx?audioCtx.state:null,carAudioState:{...carAudioState},events:{...audioEventCounts},read(){if(!audioCtx||!engineNodes)return null;const n=engineNodes,c=carNodes||{};return {state:audioCtx.state,time:+audioCtx.currentTime.toFixed(3),rpm:+engineRpm.toFixed(1),osc1:+n.osc1.frequency.value.toFixed(1),osc2:+n.osc2.frequency.value.toFixed(2),osc5:+n.osc5.frequency.value.toFixed(2),lfo:+n.lfo.frequency.value.toFixed(2),lfoGain:+n.lfoGain.gain.value.toFixed(4),lp:+n.lp.frequency.value.toFixed(0),engineGain:+n.engineGain.gain.value.toFixed(4),noiseGain:+n.noiseGain.gain.value.toFixed(4),noiseGain2:+n.noiseGain2.gain.value.toFixed(4),turboGain:+n.turboGain.gain.value.toFixed(4),turboFreq:+n.turboOsc.frequency.value.toFixed(0),whineGain:+n.whineGain.gain.value.toFixed(5),howl:+n.howl.gain.value.toFixed(2),skidGain:+(c.skidGain?c.skidGain.gain.value:0).toFixed(4),skidFreq:+(c.skidBp?c.skidBp.frequency.value:0).toFixed(0),roadGain:+(c.roadGain?c.roadGain.gain.value:0).toFixed(4),windGain:+(c.windGain?c.windGain.gain.value:0).toFixed(4),gravelGain:+(c.gravelGain?c.gravelGain.gain.value:0).toFixed(4),scrapeGain:+(c.scrapeGain?c.scrapeGain.gain.value:0).toFixed(4),scrapeFreq:+(c.scrapeBp?c.scrapeBp.frequency.value:0).toFixed(0)}},carState(){return {...carAudioState}},events(){return {...audioEventCounts}}}},get soft(){let mp=0,me=0,mv=0,bd=0,finite=true;for(let i=0;i<sbPlastic.length;i++){const p=Math.abs(sbPlastic[i]),e=Math.abs(sbElastic[i]),v=Math.abs(sbVel[i]);if(!Number.isFinite(p+e+v))finite=false;if(p>mp)mp=p;if(e>me)me=e;if(v>mv)mv=v}for(let i=0;i<sbBeamDamage.length;i++)if(sbBeamDamage[i]>bd)bd=sbBeamDamage[i];return {plastic:Array.from(sbPlastic),elastic:Array.from(sbElastic),follow:dentFollow,maxDisp:dentMaxDisp,moved:dentMoved,active:sbAwake,quiet:sbQuiet,nodes:SB_N,beams:sbBeams.length,maxVel:mv,finite,maxPlastic:mp,maxElastic:me,plasticWork:sbPlasticWork,yieldEvents:sbYieldEvents,strainPeak:sbStrainPeak,brokenBeams:sbBrokenBeams,beamDamageMax:bd,nodeKMin:Math.min(...sbNodeK),nodeKMax:Math.max(...sbNodeK),nodeDMin:Math.min(...sbNodeD),nodeDMax:Math.max(...sbNodeD),vis:{pitch:sbVisPitch,roll:sbVisRoll,y:sbVisY}}},benchDents(n=5){const t=performance.now();for(let i=0;i<n;i++)applySoftDents();return (performance.now()-t)/n},get quality(){return {pixelRatio,minPixelRatio,basePixelRatio,perfAvg,lowTier,preset:graphicsPreset,hdr:hdrEnabled,shadows:renderer.shadowMap.enabled,shadowSize:sun.shadow.mapSize.x,composer:!!composer,manual:manualQuality}},get look(){return {yaw:lookYaw,pitch:lookPitch,idle:lookIdle,dragging:lookPointer!==null}},get cameraMode(){return camMode},motorway,get mapBounds(){return {left:WALL_LEFT,right:WALL_RIGHT,top:WALL_TOP,bottom:WALL_BOTTOM}},get wheelState(){return {detached:wheelDetached.slice(),events:wheelDetachEvents,lastCorner:lastDetachCorner,clunks:clunkCount,drop:wheelDrop,pitch:wheelPitch,roll:wheelRoll,sparks:sparkAlive,sparksSpawned,alive:detachedWheels.length,detachedWheels:detachedWheels.map(d=>({corner:d.corner,settled:d.settled,age:+d.age.toFixed(3),x:+d.steer.position.x.toFixed(3),y:+d.steer.position.y.toFixed(3),z:+d.steer.position.z.toFixed(3),v:+d.vel.length().toFixed(3),visible:d.steer.visible,parentIsWorld:d.steer.parent===world,radius:d.radius})),hubVisible:brakeHubs.map(h=>h.visible),alert:document.getElementById('wheelAlert').classList.contains('show'),alertText:document.getElementById('wheelAlert').textContent,hudWheels:document.getElementById('wheelText').textContent}},forceDetach(corner=0){detachSequence++;return detachWheel(corner)},get occupants(){return {airbagsFired,airbagDeployCount,airbagTimer,bagsVisible:airbagBags.map(g=>g.visible),bagScale:airbagBags.map(g=>+g.scale.x.toFixed(3)),dummyRotation:+dummyGroup.rotation.x.toFixed(3),dummyVisible:dummyGroup.visible,dummyParent:dummyGroup.parent===carRoot,dummyParentIsWorld:dummyGroup.parent===world,dummyParts:dummyMeshCount,dummyGroups:dummyGroup.children.length,dummyMeshes:dummyMeshCount,dummyMode,dummyEjected,dummySettled,dummyEjectCount,dummySettledAt,dummyPos:dummyGroup.position.toArray().map(v=>+v.toFixed(2)),dummyTorsoX:+dummyTorso.rotation.x.toFixed(3),dummyHeadX:+dummyHead.rotation.x.toFixed(3),dummyHome:dummyHomePos.toArray(),interiorDetail:interiorDetailGroup.visible,hudAirbag:document.getElementById('airbagText').textContent}},testDummyCrash(kmh=150,vx=20,vz=0,nx=1,nz=0){dummyCrash(kmh,vx,vz,nx,nz,nx*0.3,nz*0.3);return {mode:dummyMode,ejected:dummyEjected}},get topSpeed(){return vp.topSpeed}};
 Object.assign(window.__lab,{
  setCarPose(x,z,yaw=0,speed=0){Object.assign(car,{x:+x,z:+z,y:0,a:+yaw,vx:-Math.sin(yaw)*speed,vz:-Math.cos(yaw)*speed,vy:0,yawVel:0,roll:0,pitch:0,grounded:true,onRamp:false});camera.position.set(car.x+.5,5.6,car.z+14.8);lookYaw=0;lookPitch=0;return {x:car.x,z:car.z,a:car.a};},
  setZoom(v){camZoom=clampCamZoom(+v);return camZoom},
