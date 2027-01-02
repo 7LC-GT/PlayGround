@@ -317,3 +317,13 @@ if __name__ == '__main__':
         'Tire': [0.02, 0.02, 0.022],
         'Headlight': [0.85, 0.92, 1.0],
     })
+    # Arclight E Hybrid: clustering keeps the body silhouette, spinning wheel
+    # hierarchy and fixed calipers while dropping the carbon/tyre maps to flat
+    # base colours for software rasterisers.
+    arclight_low = f'{base}/public/models/arclight-low.glb'
+    simplify(f'{base}/public/models/arclight.glb', arclight_low, 0.115, False, preserve_small=150)
+    strip_extra_textures(arclight_low, set(), {
+        'Carbon': [0.012, 0.013, 0.015],
+        'Tire': [0.012, 0.012, 0.013],
+        'Paint': [0.58, 0.014, 0.018],
+    })

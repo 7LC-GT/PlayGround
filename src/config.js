@@ -98,7 +98,7 @@ export const EVENTS = [
     desc: 'Two laps of the classic lavender loop. Fast sweepers, a tight village-free rhythm and a festival crowd waiting on the start straight.',
     carClass: 'A 800',
     vehicle: 'vanguard',
-    vehicles: ['vanguard', 'sportster-gts'],
+    vehicles: ['vanguard', 'sportster-gts', 'arclight-e-hybrid'],
   },
   {
     id: 'village-sprint',
@@ -116,7 +116,7 @@ export const EVENTS = [
     desc: 'Launch from the Festival and blast east through sunflowers and vineyards before threading the stone streets of Lumière.',
     carClass: 'A 800',
     vehicle: 'vanguard',
-    vehicles: ['vanguard', 'sportster-gts'],
+    vehicles: ['vanguard', 'sportster-gts', 'arclight-e-hybrid'],
   },
   {
     id: 'vineyard-rush',
@@ -134,7 +134,7 @@ export const EVENTS = [
     desc: 'A high-speed dash from the vineyards, through the village and across the northern ridge to the gates of the Château.',
     carClass: 'A 800',
     vehicle: 'vanguard',
-    vehicles: ['vanguard', 'sportster-gts'],
+    vehicles: ['vanguard', 'sportster-gts', 'arclight-e-hybrid'],
   },
   {
     id: 'mont-ventoux',
@@ -152,6 +152,7 @@ export const EVENTS = [
     desc: 'A solitary charge up the mountain road. Carry speed through the switchbacks and beat the clock to earn gold.',
     carClass: 'TIME ATTACK',
     vehicle: 'kestrel-r',
+    vehicles: ['kestrel-r', 'arclight-e-hybrid'],
     targets: { gold: 52, silver: 62, bronze: 76 },
   },
   {
@@ -190,7 +191,7 @@ export const EVENTS = [
     desc: 'Flat out from the Festival through the southern sweepers. Average 138 km/h across the zone to take gold.',
     carClass: 'SPEED',
     vehicle: 'vanguard',
-    vehicles: ['vanguard', 'sportster-gts'],
+    vehicles: ['vanguard', 'sportster-gts', 'arclight-e-hybrid'],
     targets: { gold: 138, silver: 120, bronze: 102 },
   },
   {
@@ -249,6 +250,7 @@ export const EVENTS = [
     desc: 'Two clean laps of the Lavender loop against the clock. Build rhythm through the sweeper sequence, bank a fast lap and chase the gold target.',
     carClass: 'TIME ATTACK',
     vehicle: 'kestrel-r',
+    vehicles: ['kestrel-r', 'arclight-e-hybrid'],
     targets: { gold: 88, silver: 102, bronze: 120 },
   },
   {
@@ -267,6 +269,7 @@ export const EVENTS = [
     desc: 'A standing-start time attack through the southern vineyards and into the village lanes. One clean flying run; the clock starts on GO and stops at the line.',
     carClass: 'TIME ATTACK',
     vehicle: 'kestrel-r',
+    vehicles: ['kestrel-r', 'arclight-e-hybrid'],
     targets: { gold: 68, silver: 80, bronze: 96 },
   },
 ];
@@ -352,6 +355,27 @@ export const CAR_MODELS = {
         ['0–100', '3.0 s'],
         ['TOP SPEED', '325 km/h'],
         ['DRIVE', 'RWD'],
+      ],
+    },
+    'arclight-e-hybrid': {
+      id: 'arclight-e-hybrid',
+      name: '2027 Arclight E Hybrid',
+      shortName: 'Arclight E Hybrid',
+      model: 'arclight-e-hybrid',
+      color: 0xc82024, stripe: 0xf4f1e8, accent: 0xd7b56d,
+      plate: 'ARCLIGHT · FR',
+      price: 45000,
+      category: 'Hybrid Supercar',
+      role: 'HYBRID SUPERCAR',
+      roleNote: 'Hybrid supercar · Sprint, circuit, speed & time attack',
+      spec: 'Hybrid V6 · Supercar',
+      metaLabel: '2027 Arclight E Hybrid · Hybrid Supercar',
+      desc: 'A 2027 hybrid supercar coupe with a carbon aero shell, dark canopy and electrified boost. Lighter and sharper than the GT machinery, it is built for sprint, circuit, speed and time attack duty.',
+      stats: [
+        ['POWER', '700 hp'],
+        ['0–100', '2.7 s'],
+        ['TOP SPEED', '335 km/h'],
+        ['DRIVE', 'AWD'],
       ],
     },
   },

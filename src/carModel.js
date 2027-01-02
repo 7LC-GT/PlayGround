@@ -20,6 +20,7 @@ const CAR_MODEL_FILES = {
   'kestrel-r': 'models/kestrel-r.glb',
   vanguard: 'models/vanguard.glb',
   'sportster-gts': 'models/sportster-gts.glb',
+  'arclight-e-hybrid': 'models/arclight.glb',
 };
 // Pre-baked vertex-clustered variants keep the silhouette, livery, materials
 // and animated wheel/steering nodes while cutting hero-car triangles by ~4x.
@@ -27,6 +28,7 @@ const LOW_CAR_MODEL_FILES = {
   'kestrel-r': 'models/kestrel-r-low.glb',
   vanguard: 'models/vanguard-low.glb',
   'sportster-gts': 'models/sportster-gts-low.glb',
+  'arclight-e-hybrid': 'models/arclight-low.glb',
 };
 const KESTREL_TEXTURE_FILES = {
   body: 'models/kestrel/body.webp',
@@ -434,7 +436,9 @@ export function preloadCarModels() {
             ? { kind: 'vanguard', scene: (await loader.loadAsync(`${base}${modelFile}`)).scene }
             : key === 'sportster-gts'
               ? { kind: 'sportster', scene: (await loader.loadAsync(`${base}${modelFile}`)).scene }
-              : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
+              : key === 'arclight-e-hybrid'
+                ? { kind: 'arclight', scene: (await loader.loadAsync(`${base}${modelFile}`)).scene }
+                : { scene: compactTemplate(await loader.loadAsync(`${base}${file}`), key) };
         carTemplates.set(key, template);
       } catch (err) {
         console.warn(`[Car model] Could not load ${key}, using fallback model.`, err);
@@ -950,10 +954,233 @@ function createSportsterCarModel(template, opts = {}) {
   };
 }
 
+// 2027 Arclight E Hybrid: the converted supercar coupe. It carries a carbon
+// aero shell, tinted canopy, lamp clusters and separate spinning wheels with
+// fixed brake calipers. Carbon weave and tyre textures come from the full GLB;
+// the low-spec variant embeds flat colours instead.
+function addArclightStripeLivery(mat, stripeHex) {
+  if (!mat) return;
+  const stripe = new THREE.Color(stripeHex);
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uLiveryStripe = { value: stripe };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vArclightPos;\nvarying vec3 vArclightNrm;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvArclightPos = position;\nvArclightNrm = normal;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vArclightPos;\nvarying vec3 vArclightNrm;\nuniform vec3 uLiveryStripe;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          vec3 n = normalize(vArclightNrm);
+          float top = smoothstep(0.35, 0.65, n.y);
+          float ax = abs(vArclightPos.x);
+          float band = smoothstep(0.045, 0.06, ax) * (1.0 - smoothstep(0.15, 0.17, ax));
+          diffuseColor.rgb = mix(diffuseColor.rgb, uLiveryStripe, band * top * 0.92);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'arclight-livery-twin-stripe';
+  mat.needsUpdate = true;
+}
+
+function createArclightCarModel(template, opts = {}) {
+  const root = template.scene.clone(true);
+  const customLivery = (opts.livery || 'factory') !== 'factory';
+  const baseMats = new Map();
+  template.scene.traverse((o) => {
+    if (o.isMesh && o.material && !baseMats.has(o.material.name)) baseMats.set(o.material.name, o.material);
+  });
+  const ownedMats = new Set();
+  const { color = 0xc82024 } = opts;
+  const ownOverride = (source, fallback, configure) => {
+    let mat = source ? source.clone() : fallback;
+    if (configure) configure(mat);
+    if (lowSpecCars) {
+      const cm = toCheapCarMaterial(mat);
+      if (cm !== mat) {
+        mat.dispose();
+        mat = cm;
+      }
+    }
+    ownedMats.add(mat);
+    return mat;
+  };
+
+  const paint = ownOverride(baseMats.get('Paint'), new THREE.MeshPhysicalMaterial({
+    color, metalness: 0.62, roughness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.06, envMapIntensity: 1.35,
+  }), (mat) => {
+    mat.name = 'Paint';
+    mat.color.set(color);
+    mat.metalness = 0.62;
+    mat.roughness = 0.24;
+    if ('clearcoat' in mat) {
+      mat.clearcoat = 1.0;
+      mat.clearcoatRoughness = 0.06;
+    }
+    if (customLivery) addArclightStripeLivery(mat, opts.stripe ?? 0xf4f1e8);
+    if (lowSpecCars) {
+      mat.emissive = mat.color.clone().multiplyScalar(0.16);
+      mat.emissiveIntensity = 0.85;
+      mat.needsUpdate = true;
+    }
+  });
+
+  const canopy = ownOverride(baseMats.get('Canopy'), new THREE.MeshPhysicalMaterial({
+    color: 0x090c10, metalness: 0.45, roughness: 0.08, clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.6,
+  }), (mat) => {
+    mat.name = 'GlassCanopy';
+    mat.color.set(0x090c10);
+    mat.metalness = 0.45;
+    mat.roughness = 0.08;
+    if ('clearcoat' in mat) {
+      mat.clearcoat = 1.0;
+      mat.clearcoatRoughness = 0.03;
+    }
+    mat.envMapIntensity = 1.6;
+    mat.needsUpdate = true;
+  });
+
+  const glass = ownOverride(baseMats.get('Glass'), new THREE.MeshPhysicalMaterial({
+    color: 0x0b1620, transparent: true, opacity: 0.52, roughness: 0.05, metalness: 0.1, clearcoat: 1.0, envMapIntensity: 1.8,
+  }), (mat) => {
+    mat.name = 'Glass';
+    mat.color.set(0x0b1620);
+    mat.transparent = true;
+    mat.opacity = 0.52;
+    mat.roughness = 0.05;
+    mat.metalness = 0.1;
+    mat.depthWrite = false;
+    mat.side = THREE.DoubleSide;
+    mat.needsUpdate = true;
+  });
+
+  const headMat = ownOverride(baseMats.get('Headlight'), new THREE.MeshStandardMaterial({
+    color: 0xe8f2ff, emissive: 0xd6e8ff, roughness: 0.2,
+  }), (mat) => {
+    mat.name = 'Headlight';
+    mat.color.set(0xe8f2ff);
+    mat.emissive = new THREE.Color(0xd6e8ff);
+    mat.emissiveIntensity = 5.2;
+    mat.roughness = 0.2;
+    mat.metalness = 0.1;
+    mat.toneMapped = false;
+    mat.needsUpdate = true;
+  });
+
+  const tailMat = ownOverride(baseMats.get('Taillight'), new THREE.MeshStandardMaterial({
+    color: 0x5c0606, emissive: 0xff1a12, roughness: 0.18,
+  }), (mat) => {
+    mat.name = 'Taillight';
+    mat.color.set(0x5c0606);
+    mat.emissive = new THREE.Color(0xff1a12);
+    mat.emissiveIntensity = 2.8;
+    mat.roughness = 0.18;
+    mat.metalness = 0.1;
+    mat.transparent = false;
+    mat.opacity = 1;
+    mat.depthWrite = false;
+    mat.toneMapped = false;
+    mat.needsUpdate = true;
+  });
+
+  const accentColor = customLivery ? (opts.accent ?? 0xd7b56d) : null;
+  const caliper = ownOverride(baseMats.get('Caliper'), new THREE.MeshStandardMaterial({
+    color: 0xd9772c, metalness: 0.7, roughness: 0.28,
+  }), (mat) => {
+    mat.name = 'Caliper';
+    if (accentColor != null) mat.color.set(accentColor);
+    if (lowSpecCars) {
+      mat.emissive = mat.color.clone().multiplyScalar(0.18);
+      mat.emissiveIntensity = 0.7;
+    }
+    mat.needsUpdate = true;
+  });
+
+  const accent = ownOverride(baseMats.get('Accent'), new THREE.MeshStandardMaterial({
+    color: 0xb88a4f, metalness: 1.0, roughness: 0.2,
+  }), (mat) => {
+    mat.name = 'Accent';
+    if (accentColor != null) mat.color.set(accentColor);
+    if (lowSpecCars) {
+      mat.emissive = mat.color.clone().multiplyScalar(0.18);
+      mat.emissiveIntensity = 0.65;
+    }
+    mat.needsUpdate = true;
+  });
+
+  const drlMat = new THREE.MeshStandardMaterial({ name: 'DRL', color: 0x000000, roughness: 0.45 });
+  const reverseMat = new THREE.MeshStandardMaterial({ name: 'Reverse', color: 0x000000, roughness: 0.45 });
+  const amberMat = new THREE.MeshStandardMaterial({ name: 'Indicator', color: 0x000000, roughness: 0.45 });
+  ownedMats.add(drlMat);
+  ownedMats.add(reverseMat);
+  ownedMats.add(amberMat);
+
+  const overrides = new Map([
+    ['Paint', paint],
+    ['Canopy', canopy],
+    ['Glass', glass],
+    ['Headlight', headMat],
+    ['Taillight', tailMat],
+    ['TailLens', tailMat],
+    ['Caliper', caliper],
+    ['Accent', accent],
+  ]);
+  const cheapCache = new Map();
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mat = o.material;
+    const name = mat?.name || '';
+    if (overrides.has(name)) o.material = overrides.get(name);
+    else if (lowSpecCars && mat) {
+      let cm = cheapCache.get(mat);
+      if (!cm) {
+        cm = toCheapCarMaterial(mat);
+        if (cm !== mat) ownedMats.add(cm);
+        cheapCache.set(mat, cm);
+      }
+      o.material = cm;
+    }
+    const finalName = o.material?.name || name;
+    const noShadow = finalName === 'Glass' || finalName === 'GlassCanopy'
+      || finalName === 'Headlight' || finalName === 'Taillight';
+    o.castShadow = !noShadow;
+    o.receiveShadow = false;
+    if (finalName === 'Glass' || finalName === 'Taillight') o.renderOrder = 2;
+    o.userData.castShadow = o.castShadow;
+  });
+
+  const body = root.getObjectByName('Body') || root;
+  const wheels = [];
+  const wheelDefs = [
+    ['FL', true, -1], ['FR', true, 1], ['RL', false, -1], ['RR', false, 1],
+  ];
+  for (const [name, front, outer] of wheelDefs) {
+    const pivot = root.getObjectByName(`Wheel${name}`);
+    const spin = root.getObjectByName(`Wheel${name}_Spin`);
+    if (pivot && spin) wheels.push({ pivot, spin, outer, front });
+  }
+
+  return {
+    root, body, wheels,
+    mats: {
+      paint, tailMat, reverseMat, headMat, drlMat, glass,
+      accentMat: caliper, amberMat,
+    },
+    dims: { length: 4.51, width: 2.04, height: 1.16 },
+    camProfile: {
+      hood: { z: 0.78, y: 0.82 },
+      interior: { x: -0.32, z: -0.14, y: 0.86 },
+      cinematic: { dist: 7.4, height: 1.2, lookY: 0.48 },
+    },
+    dispose() {
+      for (const m of ownedMats) m.dispose();
+    },
+  };
+}
+
 function createLoadedCarModel(template, opts = {}) {
   if (template.kind === 'kestrel') return createKestrelCarModel(template, opts);
   if (template.kind === 'vanguard') return createVanguardCarModel(template, opts);
   if (template.kind === 'sportster') return createSportsterCarModel(template, opts);
+  if (template.kind === 'arclight') return createArclightCarModel(template, opts);
   const { color = 0x1747c8 } = opts;
   const root = template.scene.clone(true);
 
