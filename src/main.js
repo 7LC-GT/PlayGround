@@ -108,6 +108,7 @@ const dom = {
   loader: $('loader'), fatal: $('fatal'), hud: $('hud'), menu: $('menu'),
   speed: $('speed-val'), gear: $('gear-val'), rpm: $('rpm-val'), rpmArc: $('rpm-arc'), rpmTicks: $('rpm-ticks'),
   surface: $('surface-val'), region: $('region-name'), credits: $('credits-val'), carMeta: $('car-meta-label'), menuCredits: $('menu-credits-val'), menuGarageCar: $('menu-garage-car'),
+  fpsChip: $('fps-chip'), fpsVal: $('fps-val'), menuFpsChip: $('menu-fps-chip'), menuFpsVal: $('menu-fps-val'),
   freePanel: $('free-panel'), racePanel: $('race-panel'), eventHud: $('event-hud'),
   raceTag: $('race-tag'), raceName: $('race-name'), raceLap: $('race-lap'), raceTime: $('race-time'),
   nextEvent: $('next-event'), neDist: $('ne-dist'), neIcon: $('ne-icon'), neName: $('ne-name'), neTag: $('ne-tag'), neArrow: $('ne-arrow'),
@@ -621,6 +622,7 @@ async function boot() {
       get input() { return input; },
       get skill() { return skill; },
       get software() { return softwareRenderer; },
+      get fps() { return fpsState.value; },
       get composer() { return composer; },
       get composerActive() { return composerActive; },
       get audio() { return audio; },
@@ -2614,6 +2616,30 @@ let lastFrame = performance.now();
 let mapRedrawAcc = 0;
 let hudAcc = 0;
 const perf = { frames: 0, time: 0, low: false, lower: false, lowest: false };
+const fpsState = { frames: 0, time: 0, value: 0, text: '', level: '' };
+function updateFpsCounter(rawDt) {
+  fpsState.frames++;
+  fpsState.time += rawDt;
+  if (fpsState.time < 0.5) return;
+  const fps = fpsState.frames / Math.max(0.001, fpsState.time);
+  fpsState.frames = 0;
+  fpsState.time = 0;
+  fpsState.value = fps;
+  const text = String(Math.max(0, Math.round(fps)));
+  if (text !== fpsState.text) {
+    fpsState.text = text;
+    if (dom.fpsVal) dom.fpsVal.textContent = text;
+    if (dom.menuFpsVal) dom.menuFpsVal.textContent = text;
+  }
+  const level = fps < 24 ? 'low' : fps < 45 ? 'mid' : '';
+  if (level !== fpsState.level) {
+    fpsState.level = level;
+    for (const el of [dom.fpsChip, dom.menuFpsChip]) {
+      if (!el) continue;
+      if (level) el.dataset.level = level; else delete el.dataset.level;
+    }
+  }
+}
 
 function updateFrame(dt) {
   const t = game.time;
@@ -2810,6 +2836,7 @@ function frame(now) {
   lastFrame = now;
   if (!(rawDt > 0)) rawDt = 1 / 60;
   let dt = Math.min(rawDt, 0.05);
+  updateFpsCounter(rawDt);
 
   updateFrame(dt);
   syncSoftwareCarDetail();
